@@ -17,7 +17,7 @@ whether the microphone is recording right now.
 | Talk key | Hold **Caps Lock** to record. Release it to stop. |
 | Caps Lock itself | Suppressed while it is used to talk. Holding it never turns caps on. A quick tap (under about 200 ms) still toggles caps as normal. |
 | Icon states | Three: **Idle**, **Recording** (red) and **Transcribing**. See below. |
-| Menu | Two items: **Open Window** and **Quit**. |
+| Menu | **Open Window**, **Show Logs** and **Quit**. |
 
 ## Icon states
 
@@ -49,11 +49,16 @@ Click the icon to open:
 
 ```
 Open Window
+Show Logs
 ───────────
 Quit Push to Talk
 ```
 
 - **Open Window** shows the benchmark window and brings it to the front.
+- **Show Logs** opens the log in Console.app, which updates live. The log is at
+  `~/Library/Logs/Push to Talk/push-to-talk.log`. It holds each tap and hold, each
+  recording and each transcript. The last session is kept as
+  `push-to-talk.previous.log`.
 - **Quit** stops recording, unloads the model and exits.
 
 ## Behaviour details

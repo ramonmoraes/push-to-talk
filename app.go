@@ -173,7 +173,7 @@ func (a *App) startup(ctx context.Context) {
 	a.models = NewModelManager(modelsDir, a.idleTimeBeforeUnload, a.publishModelEvent)
 	runtime.LogInfof(ctx, "models load on first recording and unload after %s idle", a.idleTimeBeforeUnload)
 
-	installMenuBarIcon(a.openWindow, a.quit)
+	installMenuBarIcon(a.openWindow, a.showLogs, a.quit)
 	go turnTalkKeyEdgesIntoGestures(talkKeyEdges, holdLongerThanThisToTalk, talkKeyGestures{
 		pressed:     a.warmMicrophoneInCaseThisBecomesAHold,
 		tapped:      a.discardWarmMicrophoneAndToggleCapsLock,
@@ -390,6 +390,12 @@ func (a *App) openWindow() {
 	runtime.WindowUnminimise(a.ctx)
 }
 
+func (a *App) showLogs() {
+	if err := openLogInConsoleSoItUpdatesLive(); err != nil {
+		runtime.LogErrorf(a.ctx, "could not open %s: %v", logFilePath(), err)
+	}
+}
+
 func (a *App) quit() {
 	a.StopRecording()
 	runtime.Quit(a.ctx)
@@ -410,6 +416,7 @@ func (a *App) warmMicrophoneInCaseThisBecomesAHold() {
 }
 
 func (a *App) discardWarmMicrophoneAndToggleCapsLock() {
+	runtime.LogInfo(a.ctx, "talk key: tap, toggling Caps Lock")
 	toggleCapsLockLikeANormalPress()
 	a.discardWarmMicrophone()
 }
@@ -424,6 +431,7 @@ func (a *App) discardWarmMicrophone() {
 }
 
 func (a *App) startTalkKeyRecording() {
+	runtime.LogInfo(a.ctx, "talk key: held, recording")
 	started, err := a.StartRecording(RunOptions{ModelIDs: []string{enabledModelList[0].ID}, Language: LangAutoEnglishOrPortuguese})
 	if err != nil {
 		runtime.LogInfof(a.ctx, "talk key: not recording: %v", err)
@@ -441,7 +449,9 @@ func (a *App) stopTalkKeyRecording() {
 	a.talkKeyRun = 0
 	stillOurRecording := run != 0 && a.recordingInProgress != nil && a.recordingInProgress.number == run
 	a.mu.Unlock()
-	if stillOurRecording {
-		a.StopRecording()
+	if !stillOurRecording {
+		return
 	}
+	stopped := a.StopRecording()
+	runtime.LogInfof(a.ctx, "talk key: released after %.1fs of audio, transcribing", stopped.AudioSeconds)
 }

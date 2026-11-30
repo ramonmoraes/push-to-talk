@@ -16,11 +16,12 @@ const (
 
 var (
 	menuBarOpenWindowClicked = func() {}
+	menuBarShowLogsClicked   = func() {}
 	menuBarQuitClicked       = func() {}
 )
 
-func installMenuBarIcon(onOpenWindow, onQuit func()) {
-	menuBarOpenWindowClicked, menuBarQuitClicked = onOpenWindow, onQuit
+func installMenuBarIcon(onOpenWindow, onShowLogs, onQuit func()) {
+	menuBarOpenWindowClicked, menuBarShowLogsClicked, menuBarQuitClicked = onOpenWindow, onShowLogs, onQuit
 	C.pttInstallMenuBarIcon()
 }
 
@@ -30,6 +31,9 @@ func bringAppToFront() { C.pttBringAppToFront() }
 
 //export goMenuBarOpenWindowClicked
 func goMenuBarOpenWindowClicked() { go menuBarOpenWindowClicked() }
+
+//export goMenuBarShowLogsClicked
+func goMenuBarShowLogsClicked() { go menuBarShowLogsClicked() }
 
 //export goMenuBarQuitClicked
 func goMenuBarQuitClicked() { go menuBarQuitClicked() }

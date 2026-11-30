@@ -2,6 +2,7 @@
 #include "menubar_darwin.h"
 
 extern void goMenuBarOpenWindowClicked(void);
+extern void goMenuBarShowLogsClicked(void);
 extern void goMenuBarQuitClicked(void);
 
 static const CGFloat pttMicrophonePointSize = 15;
@@ -9,12 +10,16 @@ static const CGFloat pttTranscribingAlpha = 0.35;
 
 @interface PTTMenuTarget : NSObject
 - (void)openWindow:(id)sender;
+- (void)showLogs:(id)sender;
 - (void)quit:(id)sender;
 @end
 
 @implementation PTTMenuTarget
 - (void)openWindow:(id)sender {
     goMenuBarOpenWindowClicked();
+}
+- (void)showLogs:(id)sender {
+    goMenuBarShowLogsClicked();
 }
 - (void)quit:(id)sender {
     goMenuBarQuitClicked();
@@ -45,6 +50,9 @@ static NSMenu *pttBuildMenu(void) {
     NSMenuItem *openWindow = [[NSMenuItem alloc] initWithTitle:@"Open Window" action:@selector(openWindow:) keyEquivalent:@""];
     openWindow.target = pttMenuTarget;
     [menu addItem:openWindow];
+    NSMenuItem *showLogs = [[NSMenuItem alloc] initWithTitle:@"Show Logs" action:@selector(showLogs:) keyEquivalent:@""];
+    showLogs.target = pttMenuTarget;
+    [menu addItem:showLogs];
     [menu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"Quit Push to Talk" action:@selector(quit:) keyEquivalent:@"q"];
     quit.target = pttMenuTarget;
