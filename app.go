@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -267,7 +266,7 @@ func (a *App) StartRecording(options RunOptions) (StartResult, error) {
 	return a.startRecording(options, false)
 }
 
-func (a *App) startRecording(options RunOptions, pasteTranscriptIntoFrontApp bool) (StartResult, error) {
+func (a *App) startRecording(options RunOptions, typeLiveIntoFrontApp bool) (StartResult, error) {
 	if a.recorder == nil {
 		return StartResult{}, errNoMicrophone
 	}
@@ -296,10 +295,18 @@ func (a *App) startRecording(options RunOptions, pasteTranscriptIntoFrontApp boo
 		startedAt: time.Now(),
 		stopped:   make(chan struct{}),
 	}
-	recording.pasteTranscriptIntoFrontApp = pasteTranscriptIntoFrontApp
+	if typeLiveIntoFrontApp {
+		recording.typistIntoFrontApp = startLiveTypist(keystrokesIntoFrontApp{})
+	}
 	recording.publish = func(event LiveEvent) {
-		if event.State == LiveFinal {
+		switch {
+		case event.State == LiveFinal:
 			recording.rememberTranscript(event.CommittedText)
+			if recording.typistIntoFrontApp != nil {
+				recording.typistIntoFrontApp.FinishWith(event.CommittedText)
+			}
+		case event.State == LiveListening && recording.typistIntoFrontApp != nil:
+			recording.typistIntoFrontApp.ShowWhileSpeaking(event.CommittedText)
 		}
 		a.publishLiveEvent(event)
 	}
@@ -342,7 +349,7 @@ func (a *App) loadInPriorityOrderAndStream(recording *liveRecording, ids []strin
 		higherPriorityLoaded = thisLoaded
 	}
 	workers.Wait()
-	a.pasteTranscriptIfAsked(recording)
+	a.finishTypingIfLive(recording)
 	showIndicator(IndicatorIdle)
 	runtime.EventsEmit(a.ctx, eventRunFinished, recording.number)
 }
@@ -468,18 +475,15 @@ func (a *App) stopTalkKeyRecording() {
 	runtime.LogInfof(a.ctx, "talk key: released after %.1fs of audio, transcribing", stopped.AudioSeconds)
 }
 
-func (a *App) pasteTranscriptIfAsked(recording *liveRecording) {
-	if !recording.pasteTranscriptIntoFrontApp {
+func (a *App) finishTypingIfLive(recording *liveRecording) {
+	typist := recording.typistIntoFrontApp
+	if typist == nil {
 		return
 	}
+	typist.FinishWith(recording.finalTranscript())
+	typist.WaitUntilEverythingIsTyped()
 	a.saveRecordingForDiagnosis(recording)
-	text := strings.TrimSpace(recording.finalTranscript())
-	if text == "" {
-		runtime.LogInfof(a.ctx, "run %d: nothing heard, nothing pasted", recording.number)
-		return
-	}
-	pasteIntoFrontApp(text)
-	runtime.LogInfof(a.ctx, "run %d: pasted %q into the front app", recording.number, text)
+	runtime.LogInfof(a.ctx, "run %d: typed %q into the front app", recording.number, recording.finalTranscript())
 }
 
 func (a *App) saveRecordingForDiagnosis(recording *liveRecording) {

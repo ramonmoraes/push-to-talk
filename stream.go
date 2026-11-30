@@ -115,9 +115,9 @@ type liveRecording struct {
 	stoppedAt time.Time
 	publish   func(LiveEvent)
 
-	pasteTranscriptIntoFrontApp bool
-	transcriptMu                sync.Mutex
-	transcript                  string
+	typistIntoFrontApp *liveTypist
+	transcriptMu       sync.Mutex
+	transcript         string
 }
 
 func (r *liveRecording) rememberTranscript(text string) {

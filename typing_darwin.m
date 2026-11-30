@@ -1,64 +1,50 @@
 #import <Cocoa/Cocoa.h>
 #import <Carbon/Carbon.h>
+#include <unistd.h>
 #include "typing_darwin.h"
 
-static NSString *const pttConcealedTypeSoClipboardManagersSkipIt = @"org.nspasteboard.ConcealedType";
-static NSString *const pttTransientTypeSoClipboardManagersSkipIt = @"org.nspasteboard.TransientType";
+enum { pttLongestStringOneKeyEventCarries = 20 };
+static const useconds_t pttPauseSoSlowAppsDropNoKeystrokes = 3000;
 
-static NSArray<NSPasteboardItem *> *pttCopyEveryClipboardItemAndType(NSPasteboard *pasteboard) {
-    NSMutableArray<NSPasteboardItem *> *copies = [NSMutableArray array];
-    for (NSPasteboardItem *item in pasteboard.pasteboardItems) {
-        NSPasteboardItem *copy = [[NSPasteboardItem alloc] init];
-        for (NSPasteboardType type in item.types) {
-            NSData *data = [item dataForType:type];
-            if (data != nil) {
-                [copy setData:data forType:type];
-            }
-        }
-        [copies addObject:copy];
-        [copy release];
-    }
-    return [copies retain];
-}
-
-static void pttPressCommandV(void) {
+static void pttPostKeyDownAndUp(CGKeyCode keyCode, NSString *characters) {
     CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
-    CGEventRef vDown = CGEventCreateKeyboardEvent(source, kVK_ANSI_V, true);
-    CGEventRef vUp = CGEventCreateKeyboardEvent(source, kVK_ANSI_V, false);
-    CGEventSetFlags(vDown, kCGEventFlagMaskCommand);
-    CGEventSetFlags(vUp, kCGEventFlagMaskCommand);
-    CGEventPost(kCGHIDEventTap, vDown);
-    CGEventPost(kCGHIDEventTap, vUp);
-    CFRelease(vDown);
-    CFRelease(vUp);
+    CGEventRef down = CGEventCreateKeyboardEvent(source, keyCode, true);
+    CGEventRef up = CGEventCreateKeyboardEvent(source, keyCode, false);
+    CGEventSetFlags(down, 0);
+    CGEventSetFlags(up, 0);
+    if (characters != nil) {
+        UniChar buffer[pttLongestStringOneKeyEventCarries];
+        NSUInteger length = characters.length;
+        [characters getCharacters:buffer range:NSMakeRange(0, length)];
+        CGEventKeyboardSetUnicodeString(down, length, buffer);
+        CGEventKeyboardSetUnicodeString(up, length, buffer);
+    }
+    CGEventPost(kCGHIDEventTap, down);
+    CGEventPost(kCGHIDEventTap, up);
+    CFRelease(down);
+    CFRelease(up);
     if (source != NULL) {
         CFRelease(source);
     }
+    usleep(pttPauseSoSlowAppsDropNoKeystrokes);
 }
 
-void pttPasteIntoFrontAppThenRestoreClipboard(const char *utf8Text, double secondsBeforeRestoringClipboard) {
+void pttTypeText(const char *utf8Text) {
     NSString *text = [NSString stringWithUTF8String:utf8Text];
-    dispatch_sync(dispatch_get_main_queue(), ^{
-        NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
-        NSArray<NSPasteboardItem *> *saved = pttCopyEveryClipboardItemAndType(pasteboard);
+    NSUInteger position = 0;
+    while (position < text.length) {
+        NSUInteger length = MIN(pttLongestStringOneKeyEventCarries, text.length - position);
+        NSRange chunk = [text rangeOfComposedCharacterSequencesForRange:NSMakeRange(position, length)];
+        if (chunk.length > pttLongestStringOneKeyEventCarries) {
+            chunk = [text rangeOfComposedCharacterSequenceAtIndex:position];
+        }
+        pttPostKeyDownAndUp(kVK_ANSI_A, [text substringWithRange:chunk]);
+        position = NSMaxRange(chunk);
+    }
+}
 
-        [pasteboard clearContents];
-        [pasteboard setString:text forType:NSPasteboardTypeString];
-        [pasteboard setData:[NSData data] forType:pttConcealedTypeSoClipboardManagersSkipIt];
-        [pasteboard setData:[NSData data] forType:pttTransientTypeSoClipboardManagersSkipIt];
-        NSInteger changeCountHoldingOurText = pasteboard.changeCount;
-
-        pttPressCommandV();
-
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(secondsBeforeRestoringClipboard * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            BOOL userCopiedSomethingSince = pasteboard.changeCount != changeCountHoldingOurText;
-            if (!userCopiedSomethingSince) {
-                [pasteboard clearContents];
-                if (saved.count > 0) {
-                    [pasteboard writeObjects:saved];
-                }
-            }
-            [saved release];
-        });
-    });
+void pttPressBackspace(int times) {
+    for (int i = 0; i < times; i++) {
+        pttPostKeyDownAndUp(kVK_Delete, nil);
+    }
 }

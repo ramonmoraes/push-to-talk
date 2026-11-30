@@ -7,15 +7,14 @@ package main
 */
 import "C"
 
-import (
-	"time"
-	"unsafe"
-)
+import "unsafe"
 
-const waitForTheFrontAppToReadThePasteBeforeRestoringClipboard = 1 * time.Second
+type keystrokesIntoFrontApp struct{}
 
-func pasteIntoFrontApp(text string) {
+func (keystrokesIntoFrontApp) typeText(text string) {
 	cText := C.CString(text)
 	defer C.free(unsafe.Pointer(cText))
-	C.pttPasteIntoFrontAppThenRestoreClipboard(cText, C.double(waitForTheFrontAppToReadThePasteBeforeRestoringClipboard.Seconds()))
+	C.pttTypeText(cText)
 }
+
+func (keystrokesIntoFrontApp) pressBackspace(times int) { C.pttPressBackspace(C.int(times)) }
