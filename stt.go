@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	sherpa "github.com/k2-fsa/sherpa-onnx-go-macos"
@@ -15,164 +14,181 @@ import (
 
 const sampleRate = 16000
 
-// Engine wraps one sherpa-onnx offline recognizer. sherpa recognizers are not
-// safe for concurrent Decode calls, so each engine serialises its own work.
-type Engine struct {
-	ID    string
-	Label string
-
-	mu   sync.Mutex
-	rec  *sherpa.OfflineRecognizer
-	cfg  sherpa.OfflineRecognizerConfig // kept so the language can be changed with SetConfig
-	runs atomic.Int64                   // transcriptions since load; the first one is "cold"
-
-	// SetsLanguage is true for models that accept a language hint (Whisper).
-	// Parakeet has no language input; it detects the language by itself.
-	SetsLanguage bool
-}
-
-// Language choices from the UI.
 const (
-	LangAutoEnPt = "auto" // detect, but only accept English or Portuguese
-	LangEnglish  = "en"
-	LangPortugue = "pt"
+	LangAutoEnglishOrPortuguese = "auto"
+	LangEnglish                 = "en"
+	LangPortuguese              = "pt"
 )
 
-// Result is one transcription.
-type Result struct {
-	Text string
-	Lang string
-	// Detected is set when Whisper first detected a language other than English or
-	// Portuguese and the clip was transcribed again with Lang forced.
-	Detected string
-	Took     time.Duration
+const (
+	defaultFeatureDim         = 80
+	wholeClipThreads          = 4
+	streamingThreads          = 2
+	whisperDetectsLanguage    = ""
+	sherpaDefaultTailPadding  = -1
+	nemotronLanguageOption    = "language"
+	nemotronBuiltInAutoDetect = "auto"
+)
+
+var romanceLanguagesWhisperConfusesWithPortuguese = map[string]bool{
+	"pt": true, "es": true, "gl": true, "ca": true, "it": true, "fr": true, "ro": true,
 }
 
-// nearestEnPt maps a language Whisper detected to English or Portuguese.
-// Accented Portuguese is most often mistaken for a related Romance language.
-func nearestEnPt(lang string) string {
-	switch lang {
-	case "pt", "es", "gl", "ca", "it", "fr", "ro":
-		return LangPortugue
-	default:
-		return LangEnglish
+type LoadedModel interface{ Close() }
+
+type Transcription struct {
+	Text                   string
+	Lang                   string
+	OverriddenDetectedLang string
+	Took                   time.Duration
+}
+
+type WholeClipEngine struct {
+	ID                  string
+	AcceptsLanguageHint bool
+
+	mu     sync.Mutex
+	rec    *sherpa.OfflineRecognizer
+	config sherpa.OfflineRecognizerConfig
+}
+
+type StreamingEngine struct {
+	ID string
+
+	mu  sync.Mutex
+	rec *sherpa.OnlineRecognizer
+}
+
+func isEnglishOrPortuguese(lang string) bool {
+	return lang == LangEnglish || lang == LangPortuguese
+}
+
+func closestOfEnglishOrPortuguese(detected string) string {
+	if romanceLanguagesWhisperConfusesWithPortuguese[detected] {
+		return LangPortuguese
 	}
+	return LangEnglish
 }
 
-func baseConfig() sherpa.OfflineRecognizerConfig {
-	cfg := sherpa.OfflineRecognizerConfig{}
-	cfg.FeatConfig.SampleRate = sampleRate
-	cfg.FeatConfig.FeatureDim = 80 // NeMo and Whisper models override this from their own metadata
-	cfg.ModelConfig.NumThreads = 4
-	cfg.ModelConfig.Provider = "cpu"
-	cfg.DecodingMethod = "greedy_search"
-	return cfg
+func wholeClipRecognizerDefaults() sherpa.OfflineRecognizerConfig {
+	config := sherpa.OfflineRecognizerConfig{}
+	config.FeatConfig.SampleRate = sampleRate
+	config.FeatConfig.FeatureDim = defaultFeatureDim
+	config.ModelConfig.NumThreads = wholeClipThreads
+	config.ModelConfig.Provider = "cpu"
+	config.DecodingMethod = "greedy_search"
+	return config
 }
 
 func requireFiles(paths ...string) error {
-	for _, p := range paths {
-		if _, err := os.Stat(p); err != nil {
-			return fmt.Errorf("missing model file %s (run ./scripts/download-models.sh)", p)
+	for _, path := range paths {
+		if _, err := os.Stat(path); err != nil {
+			return fmt.Errorf("missing model file %s (run make download-models)", path)
 		}
 	}
 	return nil
 }
 
-func LoadParakeet(modelsDir string) (*Engine, error) {
+func LoadParakeet(modelsDir string) (*WholeClipEngine, error) {
 	dir := filepath.Join(modelsDir, "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8")
-	cfg := baseConfig()
-	cfg.ModelConfig.Transducer.Encoder = filepath.Join(dir, "encoder.int8.onnx")
-	cfg.ModelConfig.Transducer.Decoder = filepath.Join(dir, "decoder.int8.onnx")
-	cfg.ModelConfig.Transducer.Joiner = filepath.Join(dir, "joiner.int8.onnx")
-	cfg.ModelConfig.Tokens = filepath.Join(dir, "tokens.txt")
-	cfg.ModelConfig.ModelType = "nemo_transducer"
+	config := wholeClipRecognizerDefaults()
+	config.ModelConfig.Transducer.Encoder = filepath.Join(dir, "encoder.int8.onnx")
+	config.ModelConfig.Transducer.Decoder = filepath.Join(dir, "decoder.int8.onnx")
+	config.ModelConfig.Transducer.Joiner = filepath.Join(dir, "joiner.int8.onnx")
+	config.ModelConfig.Tokens = filepath.Join(dir, "tokens.txt")
+	config.ModelConfig.ModelType = "nemo_transducer"
 
-	if err := requireFiles(cfg.ModelConfig.Transducer.Encoder, cfg.ModelConfig.Transducer.Decoder,
-		cfg.ModelConfig.Transducer.Joiner, cfg.ModelConfig.Tokens); err != nil {
+	if err := requireFiles(config.ModelConfig.Transducer.Encoder, config.ModelConfig.Transducer.Decoder,
+		config.ModelConfig.Transducer.Joiner, config.ModelConfig.Tokens); err != nil {
 		return nil, err
 	}
-	rec := sherpa.NewOfflineRecognizer(&cfg)
+	rec := sherpa.NewOfflineRecognizer(&config)
 	if rec == nil {
 		return nil, fmt.Errorf("sherpa-onnx failed to load Parakeet from %s", dir)
 	}
-	return &Engine{ID: "parakeet", Label: "NVIDIA Parakeet TDT 0.6B v3", rec: rec, cfg: cfg}, nil
+	return &WholeClipEngine{ID: "parakeet", rec: rec, config: config}, nil
 }
 
-func LoadWhisper(modelsDir string) (*Engine, error) {
+func LoadWhisper(modelsDir string) (*WholeClipEngine, error) {
 	dir := filepath.Join(modelsDir, "sherpa-onnx-whisper-turbo")
-	cfg := baseConfig()
-	cfg.ModelConfig.Whisper.Encoder = filepath.Join(dir, "turbo-encoder.int8.onnx")
-	cfg.ModelConfig.Whisper.Decoder = filepath.Join(dir, "turbo-decoder.int8.onnx")
-	cfg.ModelConfig.Whisper.Language = "" // auto-detect
-	cfg.ModelConfig.Whisper.Task = "transcribe"
-	cfg.ModelConfig.Whisper.TailPaddings = -1 // sherpa default
-	cfg.ModelConfig.Tokens = filepath.Join(dir, "turbo-tokens.txt")
-	cfg.ModelConfig.ModelType = "whisper"
+	config := wholeClipRecognizerDefaults()
+	config.ModelConfig.Whisper.Encoder = filepath.Join(dir, "turbo-encoder.int8.onnx")
+	config.ModelConfig.Whisper.Decoder = filepath.Join(dir, "turbo-decoder.int8.onnx")
+	config.ModelConfig.Whisper.Language = whisperDetectsLanguage
+	config.ModelConfig.Whisper.Task = "transcribe"
+	config.ModelConfig.Whisper.TailPaddings = sherpaDefaultTailPadding
+	config.ModelConfig.Tokens = filepath.Join(dir, "turbo-tokens.txt")
+	config.ModelConfig.ModelType = "whisper"
 
-	if err := requireFiles(cfg.ModelConfig.Whisper.Encoder, cfg.ModelConfig.Whisper.Decoder,
-		cfg.ModelConfig.Tokens); err != nil {
+	if err := requireFiles(config.ModelConfig.Whisper.Encoder, config.ModelConfig.Whisper.Decoder,
+		config.ModelConfig.Tokens); err != nil {
 		return nil, err
 	}
-	rec := sherpa.NewOfflineRecognizer(&cfg)
+	rec := sherpa.NewOfflineRecognizer(&config)
 	if rec == nil {
 		return nil, fmt.Errorf("sherpa-onnx failed to load Whisper from %s", dir)
 	}
-	return &Engine{ID: "whisper", Label: "OpenAI Whisper large-v3-turbo", rec: rec, cfg: cfg, SetsLanguage: true}, nil
+	return &WholeClipEngine{ID: "whisper", rec: rec, config: config, AcceptsLanguageHint: true}, nil
 }
 
-// Transcribe runs the model on 16 kHz mono float32 samples.
-//
-// language is LangAutoEnPt, LangEnglish or LangPortugue. Models without a language
-// input (Parakeet) ignore it. For Whisper, a forced language is passed straight
-// through; in auto mode Whisper detects the language, and if it picks anything other
-// than English or Portuguese the clip is transcribed again with the closer of the two.
-func (e *Engine) Transcribe(samples []float32, language string) Result {
+func (e *WholeClipEngine) Transcribe(samples []float32, language string) Transcription {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	start := time.Now()
-	if !e.SetsLanguage {
-		text, lang := e.decode(samples)
-		return Result{Text: text, Lang: lang, Took: time.Since(start)}
+	var result Transcription
+	switch {
+	case !e.AcceptsLanguageHint:
+		result = e.transcribeLettingModelDetectLocked(samples)
+	case isEnglishOrPortuguese(language):
+		result = e.transcribeInLanguageLocked(samples, language)
+	default:
+		result = e.transcribeAsEnglishOrPortugueseLocked(samples)
 	}
-
-	if language == LangEnglish || language == LangPortugue {
-		e.setLanguage(language)
-		text, _ := e.decode(samples)
-		return Result{Text: text, Lang: language, Took: time.Since(start)}
-	}
-
-	e.setLanguage("")
-	text, lang := e.decode(samples)
-	if lang == LangEnglish || lang == LangPortugue || text == "" {
-		return Result{Text: text, Lang: lang, Took: time.Since(start)}
-	}
-	forced := nearestEnPt(lang)
-	e.setLanguage(forced)
-	text, _ = e.decode(samples)
-	return Result{Text: text, Lang: forced, Detected: lang, Took: time.Since(start)}
+	result.Took = time.Since(start)
+	return result
 }
 
-// setLanguage changes Whisper's language ("" = detect). Caller holds e.mu.
-func (e *Engine) setLanguage(lang string) {
-	if e.cfg.ModelConfig.Whisper.Language == lang {
+func (e *WholeClipEngine) transcribeLettingModelDetectLocked(samples []float32) Transcription {
+	text, lang := e.decodeLocked(samples)
+	return Transcription{Text: text, Lang: lang}
+}
+
+func (e *WholeClipEngine) transcribeInLanguageLocked(samples []float32, language string) Transcription {
+	e.setLanguageLocked(language)
+	text, _ := e.decodeLocked(samples)
+	return Transcription{Text: text, Lang: language}
+}
+
+func (e *WholeClipEngine) transcribeAsEnglishOrPortugueseLocked(samples []float32) Transcription {
+	e.setLanguageLocked(whisperDetectsLanguage)
+	text, detected := e.decodeLocked(samples)
+	if isEnglishOrPortuguese(detected) || text == "" {
+		return Transcription{Text: text, Lang: detected}
+	}
+	redo := e.transcribeInLanguageLocked(samples, closestOfEnglishOrPortuguese(detected))
+	redo.OverriddenDetectedLang = detected
+	return redo
+}
+
+func (e *WholeClipEngine) setLanguageLocked(lang string) {
+	if e.config.ModelConfig.Whisper.Language == lang {
 		return
 	}
-	e.cfg.ModelConfig.Whisper.Language = lang
-	e.rec.SetConfig(&e.cfg)
+	e.config.ModelConfig.Whisper.Language = lang
+	e.rec.SetConfig(&e.config)
 }
 
-// decode runs one pass of the model. Caller holds e.mu.
-func (e *Engine) decode(samples []float32) (text, lang string) {
-	s := sherpa.NewOfflineStream(e.rec)
-	defer sherpa.DeleteOfflineStream(s)
-	s.AcceptWaveform(sampleRate, samples)
-	e.rec.Decode(s)
-	r := s.GetResult()
-	return strings.TrimSpace(r.Text), r.Lang
+func (e *WholeClipEngine) decodeLocked(samples []float32) (text, lang string) {
+	stream := sherpa.NewOfflineStream(e.rec)
+	defer sherpa.DeleteOfflineStream(stream)
+	stream.AcceptWaveform(sampleRate, samples)
+	e.rec.Decode(stream)
+	result := stream.GetResult()
+	return strings.TrimSpace(result.Text), result.Lang
 }
 
-func (e *Engine) Close() {
+func (e *WholeClipEngine) Close() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.rec != nil {
@@ -181,92 +197,72 @@ func (e *Engine) Close() {
 	}
 }
 
-// Model is anything the ModelManager can load and unload.
-type Model interface{ Close() }
-
-// OnlineEngine wraps a streaming (cache-aware) sherpa-onnx recognizer: audio is fed
-// in small pieces and text grows as you speak, without re-processing old audio.
-type OnlineEngine struct {
-	ID    string
-	Label string
-
-	mu  sync.Mutex
-	rec *sherpa.OnlineRecognizer
-}
-
-func LoadNemotron(modelsDir string) (*OnlineEngine, error) {
+func LoadNemotron(modelsDir string) (*StreamingEngine, error) {
 	dir := filepath.Join(modelsDir, "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11")
-	cfg := sherpa.OnlineRecognizerConfig{}
-	cfg.FeatConfig.SampleRate = sampleRate
-	cfg.FeatConfig.FeatureDim = 80
-	cfg.ModelConfig.Transducer.Encoder = filepath.Join(dir, "encoder.int8.onnx")
-	cfg.ModelConfig.Transducer.Decoder = filepath.Join(dir, "decoder.int8.onnx")
-	cfg.ModelConfig.Transducer.Joiner = filepath.Join(dir, "joiner.int8.onnx")
-	cfg.ModelConfig.Tokens = filepath.Join(dir, "tokens.txt")
-	cfg.ModelConfig.NumThreads = 2 // each 560 ms chunk takes ~45 ms; more threads buy little
-	cfg.ModelConfig.Provider = "cpu"
-	cfg.DecodingMethod = "greedy_search"
+	config := sherpa.OnlineRecognizerConfig{}
+	config.FeatConfig.SampleRate = sampleRate
+	config.FeatConfig.FeatureDim = defaultFeatureDim
+	config.ModelConfig.Transducer.Encoder = filepath.Join(dir, "encoder.int8.onnx")
+	config.ModelConfig.Transducer.Decoder = filepath.Join(dir, "decoder.int8.onnx")
+	config.ModelConfig.Transducer.Joiner = filepath.Join(dir, "joiner.int8.onnx")
+	config.ModelConfig.Tokens = filepath.Join(dir, "tokens.txt")
+	config.ModelConfig.NumThreads = streamingThreads
+	config.ModelConfig.Provider = "cpu"
+	config.DecodingMethod = "greedy_search"
 
-	if err := requireFiles(cfg.ModelConfig.Transducer.Encoder, cfg.ModelConfig.Transducer.Decoder,
-		cfg.ModelConfig.Transducer.Joiner, cfg.ModelConfig.Tokens); err != nil {
+	if err := requireFiles(config.ModelConfig.Transducer.Encoder, config.ModelConfig.Transducer.Decoder,
+		config.ModelConfig.Transducer.Joiner, config.ModelConfig.Tokens); err != nil {
 		return nil, err
 	}
-	rec := sherpa.NewOnlineRecognizer(&cfg)
+	rec := sherpa.NewOnlineRecognizer(&config)
 	if rec == nil {
 		return nil, fmt.Errorf("sherpa-onnx failed to load Nemotron from %s", dir)
 	}
-	return &OnlineEngine{ID: "nemotron", Label: "NVIDIA Nemotron 3.5 ASR Streaming 0.6B", rec: rec}, nil
+	return &StreamingEngine{ID: "nemotron", rec: rec}, nil
 }
 
-// NewStream starts a stream. language is LangAutoEnPt, LangEnglish or LangPortugue.
-// Nemotron's own "auto" often mistakes Brazilian Portuguese for Spanish, so for
-// English/Portuguese auto-detection the caller runs one "en" and one "pt" stream instead.
-func (e *OnlineEngine) NewStream(language string) *sherpa.OnlineStream {
-	s := sherpa.NewOnlineStream(e.rec)
-	if language == LangEnglish || language == LangPortugue {
-		s.SetOption("language", language)
+func (e *StreamingEngine) NewStream(language string) *sherpa.OnlineStream {
+	stream := sherpa.NewOnlineStream(e.rec)
+	if isEnglishOrPortuguese(language) {
+		stream.SetOption(nemotronLanguageOption, language)
 	} else {
-		s.SetOption("language", "auto")
+		stream.SetOption(nemotronLanguageOption, nemotronBuiltInAutoDetect)
 	}
-	return s
+	return stream
 }
 
-// DecodeReady decodes every complete chunk buffered in s and returns how many it decoded.
-func (e *OnlineEngine) DecodeReady(s *sherpa.OnlineStream) int {
+func (e *StreamingEngine) DecodeEveryReadyChunk(stream *sherpa.OnlineStream) (chunksDecoded int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	n := 0
-	for e.rec.IsReady(s) {
-		e.rec.Decode(s)
-		n++
+	for e.rec.IsReady(stream) {
+		e.rec.Decode(stream)
+		chunksDecoded++
 	}
-	return n
+	return chunksDecoded
 }
 
-func (e *OnlineEngine) Text(s *sherpa.OnlineStream) string {
-	text, _ := e.Result(s)
-	return text
-}
-
-// Result returns the stream's text and a confidence score: the sum of (1 + log p) over
-// the decoded tokens, i.e. roughly "how many tokens the model is sure about". A stream
-// forced to the wrong language drops words and is less sure of the rest, so it scores lower.
-func (e *OnlineEngine) Result(s *sherpa.OnlineStream) (text string, score float64) {
+func (e *StreamingEngine) TextWithConfidence(stream *sherpa.OnlineStream) (text string, confidence float64) {
 	e.mu.Lock()
-	r := e.rec.GetResult(s)
+	result := e.rec.GetResult(stream)
 	e.mu.Unlock()
-	var j struct {
-		YsProbs []float64 `json:"ys_probs"`
+	var parsed struct {
+		TokenLogProbs []float64 `json:"ys_probs"`
 	}
-	if json.Unmarshal([]byte(r.Json), &j) == nil {
-		for _, p := range j.YsProbs {
-			score += 1 + p
-		}
+	if json.Unmarshal([]byte(result.Json), &parsed) == nil {
+		confidence = expectedCorrectTokens(parsed.TokenLogProbs)
 	}
-	return strings.Join(strings.Fields(r.Text), " "), score
+	return joinWords(result.Text), confidence
 }
 
-func (e *OnlineEngine) Close() {
+func expectedCorrectTokens(tokenLogProbs []float64) float64 {
+	total := 0.0
+	for _, logProb := range tokenLogProbs {
+		total += 1 + logProb
+	}
+	return total
+}
+
+func (e *StreamingEngine) Close() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.rec != nil {

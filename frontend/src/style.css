@@ -31,7 +31,6 @@ main {
 }
 button { font: inherit; color: inherit; }
 
-/* Mic */
 .mic-area { display: flex; flex-direction: column; align-items: center; gap: 14px; }
 .mic {
   position: relative; width: 96px; height: 96px; border-radius: 50%;
@@ -52,7 +51,6 @@ button { font: inherit; color: inherit; }
 .mic.recording .ring { opacity: .45; }
 .status { color: var(--muted); font-variant-numeric: tabular-nums; min-height: 21px; text-align: center; }
 
-/* Controls */
 .controls { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; align-items: center; }
 .seg { display: inline-flex; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 2px; }
 .seg button {
@@ -68,7 +66,6 @@ button { font: inherit; color: inherit; }
 .plain:disabled { opacity: .45; cursor: default; }
 .plain.small { padding: 2px 8px; font-size: 12px; }
 
-/* Model cards */
 .models {
   width: 100%; max-width: 1100px;
   display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px;
@@ -120,7 +117,6 @@ button { font: inherit; color: inherit; }
   color: var(--warn); border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; margin-left: 4px;
 }
 
-/* History */
 .history { width: 100%; max-width: 1100px; }
 .history-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .history h3 { font-size: 13px; margin: 0; }

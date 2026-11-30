@@ -9,290 +9,296 @@ import (
 	sherpa "github.com/k2-fsa/sherpa-onnx-go-macos"
 )
 
-// Live transcription while recording.
-//
-// Nemotron is a true streaming model: audio goes in 560 ms chunks and text is only
-// ever appended. Parakeet and Whisper only work on whole clips, so for them we do
-// what most local dictation apps do: a voice-activity detector (Silero VAD) splits
-// the audio at pauses; while you are mid-sentence the model re-transcribes the
-// sentence so far every `interval` (provisional text), and when you pause it
-// transcribes the finished sentence once more and commits it.
-
 const (
-	pollEvery      = 50 * time.Millisecond
-	vadWindow      = 512                 // Silero VAD frame at 16 kHz (32 ms)
-	vadPreroll     = sampleRate * 6 / 10 // VAD notices speech ~0.3–0.5 s late; start a bit earlier
-	segmentPadding = sampleRate / 4      // context added around a finished segment
-	maxBacklog     = sampleRate          // skip provisional re-decodes while more than 1 s behind
-	nemotronTail   = sampleRate * 6 / 10 // silence fed at the end so the last chunk is decoded
-	minPartialLen  = sampleRate / 2      // don't re-decode less than 0.5 s of speech
+	pollInterval                      = 50 * time.Millisecond
+	sileroFrameSamples                = 512
+	speechOnsetLookback               = sampleRate * 6 / 10
+	contextAroundFinishedSentence     = sampleRate / 4
+	maxLagBeforeSkippingProvisional   = sampleRate
+	minSpeechForProvisionalText       = sampleRate / 2
+	silenceThatFlushesLastStreamChunk = sampleRate * 6 / 10
+	noSentenceInProgress              = -1
 )
 
-// audioBuffer holds one recording. The pump appends to it; workers read from it.
-type audioBuffer struct {
+const (
+	sileroSpeechProbabilityThreshold = 0.5
+	pauseSecondsThatEndsSentence     = 0.5
+	shortestSpeechSecondsNotNoise    = 0.25
+	longestSentenceSecondsBeforeCut  = 20
+	vadBufferSeconds                 = 60
+)
+
+type LiveState string
+
+const (
+	LiveWaitingForModel LiveState = "waiting"
+	LiveListening       LiveState = "listening"
+	LiveFinal           LiveState = "final"
+	LiveFailed          LiveState = "error"
+)
+
+var whisperSoundEffectHallucination = regexp.MustCompile(`^[\s\*\[\(♪].*[\*\]\)♪]\s*$`)
+
+type recordingAudio struct {
 	mu      sync.Mutex
 	samples []float32
-	done    bool
+	ended   bool
 }
 
-func (b *audioBuffer) Append(s []float32) {
-	b.mu.Lock()
-	b.samples = append(b.samples, s...)
-	b.mu.Unlock()
+func (a *recordingAudio) Append(samples []float32) {
+	a.mu.Lock()
+	a.samples = append(a.samples, samples...)
+	a.mu.Unlock()
 }
 
-func (b *audioBuffer) Close() {
-	b.mu.Lock()
-	b.done = true
-	b.mu.Unlock()
+func (a *recordingAudio) End() {
+	a.mu.Lock()
+	a.ended = true
+	a.mu.Unlock()
 }
 
-func (b *audioBuffer) Len() int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return len(b.samples)
+func (a *recordingAudio) Len() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.samples)
 }
 
-// Read returns a copy of everything after from, and whether the recording has ended.
-// When done is true the returned samples are the last ones.
-func (b *audioBuffer) Read(from int) ([]float32, bool) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if from >= len(b.samples) {
-		return nil, b.done
+func (a *recordingAudio) ReadFrom(from int) (newSamples []float32, recordingEnded bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if from >= len(a.samples) {
+		return nil, a.ended
 	}
-	out := make([]float32, len(b.samples)-from)
-	copy(out, b.samples[from:])
-	return out, b.done
+	return append([]float32(nil), a.samples[from:]...), a.ended
 }
 
-func (b *audioBuffer) Slice(from, to int) []float32 {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	from, to = max(0, from), min(to, len(b.samples))
+func (a *recordingAudio) Slice(from, to int) []float32 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	from, to = max(0, from), min(to, len(a.samples))
 	if from >= to {
 		return nil
 	}
-	out := make([]float32, to-from)
-	copy(out, b.samples[from:to])
-	return out
+	return append([]float32(nil), a.samples[from:to]...)
 }
 
-// LiveStats are the per-model measurements for one recording.
 type LiveStats struct {
-	FirstTextMs      int64   `json:"firstTextMs"`      // recording start → first words shown (0 = never)
-	LoadWaitMs       int64   `json:"loadWaitMs"`       // time spent waiting for the model to load
-	FinalAfterStopMs int64   `json:"finalAfterStopMs"` // recording stop → final text ready
-	ComputeMs        int64   `json:"computeMs"`        // total time inside the model
-	AudioSec         float64 `json:"audioSec"`
-	ComputeShare     float64 `json:"computeShare"`   // ComputeMs / audio length; above 1 it cannot keep up
-	Decodes          int     `json:"decodes"`        // model calls (chunks for Nemotron, re-decodes for the others)
-	Updates          int     `json:"updates"`        // times the text on screen changed
-	Cold             bool    `json:"cold"`           // the model had to load for this recording
-	Lang             string  `json:"lang,omitempty"` // language picked in auto mode (Nemotron)
+	FirstTextMs            int64   `json:"firstTextMs"`
+	LoadWaitMs             int64   `json:"loadWaitMs"`
+	FinalAfterStopMs       int64   `json:"finalAfterStopMs"`
+	ComputeMs              int64   `json:"computeMs"`
+	AudioSec               float64 `json:"audioSec"`
+	ComputeShareOfRealTime float64 `json:"computeShare"`
+	ModelCalls             int     `json:"decodes"`
+	TextUpdates            int     `json:"updates"`
+	HadToLoadModel         bool    `json:"cold"`
+	PickedLanguage         string  `json:"lang,omitempty"`
 }
 
-// LiveEvent is emitted on "live" whenever a model's text for the current recording changes.
 type LiveEvent struct {
-	ID        string     `json:"id"`
-	Run       int64      `json:"run"`
-	State     string     `json:"state"`          // waiting (model loading) | listening | final | error
-	Committed string     `json:"committed"`      // text that will not change any more
-	Partial   string     `json:"partial"`        // provisional text for the sentence in progress
-	Lang      string     `json:"lang,omitempty"` // language currently picked (Nemotron in auto mode)
-	Stats     *LiveStats `json:"stats,omitempty"`
-	Error     string     `json:"error,omitempty"`
+	ID              string     `json:"id"`
+	Run             int64      `json:"run"`
+	State           LiveState  `json:"state"`
+	CommittedText   string     `json:"committed"`
+	ProvisionalText string     `json:"partial"`
+	PickedLanguage  string     `json:"lang,omitempty"`
+	Stats           *LiveStats `json:"stats,omitempty"`
+	Error           string     `json:"error,omitempty"`
 }
 
-// liveRun is one recording shared by all model workers.
-type liveRun struct {
-	run      int64
-	language string
-	buf      *audioBuffer
-	start    time.Time
-	stopped  chan struct{} // closed when recording stops
-	stopTime time.Time     // valid after stopped is closed
-	emit     func(LiveEvent)
+type liveRecording struct {
+	number    int64
+	language  string
+	audio     *recordingAudio
+	startedAt time.Time
+	stopped   chan struct{}
+	stoppedAt time.Time
+	publish   func(LiveEvent)
 }
 
-func (r *liveRun) sinceStop() int64 {
+func (r *liveRecording) msSinceStopped() int64 {
 	select {
 	case <-r.stopped:
-		return time.Since(r.stopTime).Milliseconds()
+		return time.Since(r.stoppedAt).Milliseconds()
 	default:
 		return 0
 	}
 }
 
-func joinText(parts ...string) string {
+func (r *liveRecording) noteFirstText(stats *LiveStats, text string) {
+	if stats.FirstTextMs == 0 && text != "" {
+		stats.FirstTextMs = time.Since(r.startedAt).Milliseconds()
+	}
+}
+
+func (r *liveRecording) publishFinal(id string, stats *LiveStats, text string) {
+	stats.FinalAfterStopMs = r.msSinceStopped()
+	stats.AudioSec = float64(r.audio.Len()) / sampleRate
+	if stats.AudioSec > 0 {
+		stats.ComputeShareOfRealTime = float64(stats.ComputeMs) / (stats.AudioSec * 1000)
+	}
+	r.publish(LiveEvent{ID: id, Run: r.number, State: LiveFinal, CommittedText: text, PickedLanguage: stats.PickedLanguage, Stats: stats})
+}
+
+func joinWords(parts ...string) string {
 	return strings.Join(strings.Fields(strings.Join(parts, " ")), " ")
 }
 
-func (r *liveRun) finish(id string, st *LiveStats, committed string) {
-	st.FinalAfterStopMs = r.sinceStop()
-	st.AudioSec = float64(r.buf.Len()) / sampleRate
-	if st.AudioSec > 0 {
-		st.ComputeShare = float64(st.ComputeMs) / (st.AudioSec * 1000)
+func nemotronLanguagesToRunSideBySide(choice string) []string {
+	if choice == LangAutoEnglishOrPortuguese {
+		return []string{LangEnglish, LangPortuguese}
 	}
-	r.emit(LiveEvent{ID: id, Run: r.run, State: "final", Committed: committed, Lang: st.Lang, Stats: st})
+	return []string{choice}
 }
 
-// streamNemotron feeds audio to Nemotron as it arrives; text only ever grows.
-//
-// In auto mode it runs an English and a Portuguese stream side by side (each costs
-// ~11% of real time) and shows whichever is more confident: Nemotron's built-in
-// detection tends to hear Brazilian Portuguese as Spanish.
-func streamNemotron(r *liveRun, e *OnlineEngine, st *LiveStats) {
-	id := e.ID
-	langs := []string{r.language}
-	if r.language == LangAutoEnPt {
-		langs = []string{LangEnglish, LangPortugue}
-	}
-	streams := make([]*sherpa.OnlineStream, len(langs))
-	for i, l := range langs {
-		streams[i] = e.NewStream(l)
+func streamAppendOnly(r *liveRecording, engine *StreamingEngine, stats *LiveStats) {
+	languages := nemotronLanguagesToRunSideBySide(r.language)
+	streams := make([]*sherpa.OnlineStream, len(languages))
+	for i, language := range languages {
+		streams[i] = engine.NewStream(language)
 		defer sherpa.DeleteOnlineStream(streams[i])
 	}
 
-	pos, last, lastLang := 0, "", ""
+	samplesRead, shownText, shownLanguage := 0, "", ""
 	for {
-		chunk, done := r.buf.Read(pos)
-		pos += len(chunk)
-		t0 := time.Now()
-		best, bestScore, bestLang := "", -1e9, ""
-		for i, s := range streams {
-			if len(chunk) > 0 {
-				s.AcceptWaveform(sampleRate, chunk)
-			}
-			if done {
-				s.AcceptWaveform(sampleRate, make([]float32, nemotronTail))
-				s.InputFinished()
-			}
-			st.Decodes += e.DecodeReady(s)
-			if text, score := e.Result(s); score > bestScore {
-				best, bestScore, bestLang = text, score, langs[i]
-			}
-		}
-		st.ComputeMs += time.Since(t0).Milliseconds()
+		newSamples, recordingEnded := r.audio.ReadFrom(samplesRead)
+		samplesRead += len(newSamples)
 
-		if best != last || bestLang != lastLang {
-			last, lastLang = best, bestLang
-			st.Updates++
-			if st.FirstTextMs == 0 && best != "" {
-				st.FirstTextMs = time.Since(r.start).Milliseconds()
+		computeStart := time.Now()
+		mostConfidentText, highestConfidence, mostConfidentLanguage := "", -1e9, ""
+		for i, stream := range streams {
+			if len(newSamples) > 0 {
+				stream.AcceptWaveform(sampleRate, newSamples)
 			}
-			if !done {
-				r.emit(LiveEvent{ID: id, Run: r.run, State: "listening", Committed: best, Lang: bestLang})
+			if recordingEnded {
+				stream.AcceptWaveform(sampleRate, make([]float32, silenceThatFlushesLastStreamChunk))
+				stream.InputFinished()
+			}
+			stats.ModelCalls += engine.DecodeEveryReadyChunk(stream)
+			if text, confidence := engine.TextWithConfidence(stream); confidence > highestConfidence {
+				mostConfidentText, highestConfidence, mostConfidentLanguage = text, confidence, languages[i]
 			}
 		}
-		if done {
-			st.Lang = lastLang
-			r.finish(id, st, last)
+		stats.ComputeMs += time.Since(computeStart).Milliseconds()
+
+		if mostConfidentText != shownText || mostConfidentLanguage != shownLanguage {
+			shownText, shownLanguage = mostConfidentText, mostConfidentLanguage
+			stats.TextUpdates++
+			r.noteFirstText(stats, shownText)
+			if !recordingEnded {
+				r.publish(LiveEvent{ID: engine.ID, Run: r.number, State: LiveListening, CommittedText: shownText, PickedLanguage: shownLanguage})
+			}
+		}
+		if recordingEnded {
+			stats.PickedLanguage = shownLanguage
+			r.publishFinal(engine.ID, stats, shownText)
 			return
 		}
-		time.Sleep(pollEvery)
+		time.Sleep(pollInterval)
 	}
 }
 
-// Whisper sometimes "hears" sound effects in noise: *music*, [Applause], (laughs).
-var nonSpeech = regexp.MustCompile(`^[\s\*\[\(♪].*[\*\]\)♪]\s*$`)
-
-// streamSegmented runs a whole-clip model (Parakeet, Whisper) live using VAD segments.
-func streamSegmented(r *liveRun, e *Engine, st *LiveStats, interval time.Duration, vadPath string) {
-	id := e.ID
-	vad := sherpa.NewVoiceActivityDetector(&sherpa.VadModelConfig{
+func newSentenceDetector(sileroModelPath string) *sherpa.VoiceActivityDetector {
+	return sherpa.NewVoiceActivityDetector(&sherpa.VadModelConfig{
 		SileroVad: sherpa.SileroVadModelConfig{
-			Model:              vadPath,
-			Threshold:          0.5,
-			MinSilenceDuration: 0.5,  // a pause this long ends a sentence
-			MinSpeechDuration:  0.25, // ignore clicks and short noises
-			WindowSize:         vadWindow,
-			MaxSpeechDuration:  20, // Whisper sees at most 30 s; cut long monologues earlier
+			Model:              sileroModelPath,
+			Threshold:          sileroSpeechProbabilityThreshold,
+			MinSilenceDuration: pauseSecondsThatEndsSentence,
+			MinSpeechDuration:  shortestSpeechSecondsNotNoise,
+			WindowSize:         sileroFrameSamples,
+			MaxSpeechDuration:  longestSentenceSecondsBeforeCut,
 		},
 		SampleRate: sampleRate,
 		NumThreads: 1,
-	}, 60)
-	if vad == nil {
-		r.emit(LiveEvent{ID: id, Run: r.run, State: "error", Error: "could not load the voice activity detector (" + vadPath + ")"})
+	}, vadBufferSeconds)
+}
+
+func streamSentenceBySentence(r *liveRecording, engine *WholeClipEngine, stats *LiveStats, provisionalEvery time.Duration, sileroModelPath string) {
+	detector := newSentenceDetector(sileroModelPath)
+	if detector == nil {
+		r.publish(LiveEvent{ID: engine.ID, Run: r.number, State: LiveFailed, Error: "could not load the voice activity detector (" + sileroModelPath + ")"})
 		return
 	}
-	defer sherpa.DeleteVoiceActivityDetector(vad)
+	defer sherpa.DeleteVoiceActivityDetector(detector)
 
-	var committed []string
-	partial := ""
-	fed, read := 0, 0 // samples given to the VAD; samples read from the buffer
-	var pending []float32
-	uttStart, lastPartialAt := -1, 0
+	var committedSentences []string
+	provisionalSentence := ""
+	samplesRead, samplesSeenByDetector := 0, 0
+	var leftoverBelowOneFrame []float32
+	sentenceStart, lastProvisionalAt := noSentenceInProgress, 0
 
-	decode := func(samples []float32) string {
-		t0 := time.Now()
-		res := e.Transcribe(samples, r.language)
-		st.ComputeMs += time.Since(t0).Milliseconds()
-		st.Decodes++
-		if nonSpeech.MatchString(res.Text) {
+	transcribeSpeechOnly := func(samples []float32) string {
+		computeStart := time.Now()
+		result := engine.Transcribe(samples, r.language)
+		stats.ComputeMs += time.Since(computeStart).Milliseconds()
+		stats.ModelCalls++
+		if whisperSoundEffectHallucination.MatchString(result.Text) {
 			return ""
 		}
-		return res.Text
+		return result.Text
 	}
-	show := func() {
-		text := joinText(append(committed, partial)...)
-		st.Updates++
-		if st.FirstTextMs == 0 && text != "" {
-			st.FirstTextMs = time.Since(r.start).Milliseconds()
-		}
-		r.emit(LiveEvent{ID: id, Run: r.run, State: "listening", Committed: joinText(committed...), Partial: partial})
+	publishCurrentText := func() {
+		stats.TextUpdates++
+		r.noteFirstText(stats, joinWords(append(committedSentences, provisionalSentence)...))
+		r.publish(LiveEvent{ID: engine.ID, Run: r.number, State: LiveListening,
+			CommittedText: joinWords(committedSentences...), ProvisionalText: provisionalSentence})
 	}
-	commitSegments := func(final bool) {
-		for !vad.IsEmpty() {
-			seg := vad.Front()
-			vad.Pop()
-			from, to := seg.Start-segmentPadding, seg.Start+len(seg.Samples)+segmentPadding
-			if text := decode(r.buf.Slice(from, to)); text != "" {
-				committed = append(committed, text)
+	commitFinishedSentences := func(publish bool) {
+		for !detector.IsEmpty() {
+			sentence := detector.Front()
+			detector.Pop()
+			from := sentence.Start - contextAroundFinishedSentence
+			to := sentence.Start + len(sentence.Samples) + contextAroundFinishedSentence
+			if text := transcribeSpeechOnly(r.audio.Slice(from, to)); text != "" {
+				committedSentences = append(committedSentences, text)
 			}
-			partial, uttStart = "", -1
-			if !final {
-				show()
+			provisionalSentence, sentenceStart = "", noSentenceInProgress
+			if publish {
+				publishCurrentText()
 			}
 		}
 	}
 
 	for {
-		chunk, done := r.buf.Read(read)
-		read += len(chunk)
-		pending = append(pending, chunk...)
-		for len(pending) >= vadWindow {
-			vad.AcceptWaveform(pending[:vadWindow])
-			pending = pending[vadWindow:]
-			fed += vadWindow
-			if uttStart < 0 && vad.IsSpeech() {
-				uttStart, lastPartialAt = max(0, fed-vadPreroll), fed
+		newSamples, recordingEnded := r.audio.ReadFrom(samplesRead)
+		samplesRead += len(newSamples)
+		unseen := append(leftoverBelowOneFrame, newSamples...)
+		for len(unseen) >= sileroFrameSamples {
+			detector.AcceptWaveform(unseen[:sileroFrameSamples])
+			unseen = unseen[sileroFrameSamples:]
+			samplesSeenByDetector += sileroFrameSamples
+			if sentenceStart == noSentenceInProgress && detector.IsSpeech() {
+				sentenceStart = max(0, samplesSeenByDetector-speechOnsetLookback)
+				lastProvisionalAt = samplesSeenByDetector
 			}
-			commitSegments(false)
+			commitFinishedSentences(true)
 		}
+		leftoverBelowOneFrame = unseen
 
-		if done {
-			if len(pending) > 0 {
-				vad.AcceptWaveform(pending)
+		if recordingEnded {
+			if len(leftoverBelowOneFrame) > 0 {
+				detector.AcceptWaveform(leftoverBelowOneFrame)
 			}
-			vad.Flush()
-			commitSegments(true)
-			r.finish(id, st, joinText(committed...))
+			detector.Flush()
+			commitFinishedSentences(false)
+			r.publishFinal(engine.ID, stats, joinWords(committedSentences...))
 			return
 		}
 
-		// Provisional text for the sentence in progress, unless we are still catching up.
-		behind := r.buf.Len() - fed
-		if uttStart >= 0 && behind < maxBacklog && fed-uttStart >= minPartialLen &&
-			time.Duration(fed-lastPartialAt)*time.Second/sampleRate >= interval {
-			lastPartialAt = fed
-			if text := decode(r.buf.Slice(uttStart, fed)); text != partial {
-				partial = text
-				show()
+		lag := r.audio.Len() - samplesSeenByDetector
+		sentenceInProgress := sentenceStart != noSentenceInProgress
+		caughtUp := lag < maxLagBeforeSkippingProvisional
+		longEnough := samplesSeenByDetector-sentenceStart >= minSpeechForProvisionalText
+		dueForProvisional := time.Duration(samplesSeenByDetector-lastProvisionalAt)*time.Second/sampleRate >= provisionalEvery
+		if sentenceInProgress && caughtUp && longEnough && dueForProvisional {
+			lastProvisionalAt = samplesSeenByDetector
+			if text := transcribeSpeechOnly(r.audio.Slice(sentenceStart, samplesSeenByDetector)); text != provisionalSentence {
+				provisionalSentence = text
+				publishCurrentText()
 			}
 		}
-		if behind < vadWindow*4 {
-			time.Sleep(pollEvery)
+		if lag < 4*sileroFrameSamples {
+			time.Sleep(pollInterval)
 		}
 	}
 }

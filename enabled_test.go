@@ -1,35 +1,32 @@
 package main
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
-func TestEnabledModels(t *testing.T) {
-	ids := func(ms []ModelInfo) (out []string) {
-		for _, m := range ms {
-			out = append(out, m.ID)
-		}
-		return
-	}
+func TestChooseModels(t *testing.T) {
+	everyModel := []string{"nemotron", "parakeet", "whisper"}
 	cases := []struct {
-		env, build string
-		want       []string
+		name, fromEnvironment, fromBuild string
+		want                             []string
 	}{
-		{"", "", []string{"nemotron", "parakeet", "whisper"}},
-		{"all", "", []string{"nemotron", "parakeet", "whisper"}},
-		{"whisper, Nemotron", "", []string{"nemotron", "whisper"}}, // priority order, case-insensitive
-		{"", "parakeet", []string{"parakeet"}},                     // build-time default
-		{"whisper", "parakeet", []string{"whisper"}},               // environment wins
-		{"bogus", "", []string{"nemotron", "parakeet", "whisper"}}, // nothing valid: fall back to all
+		{"nothing chosen means all", "", "", everyModel},
+		{"all keyword", "all", "", everyModel},
+		{"loading priority order and case-insensitive", "whisper, Nemotron", "", []string{"nemotron", "whisper"}},
+		{"build-time choice when environment is empty", "", "parakeet", []string{"parakeet"}},
+		{"environment overrides build-time choice", "whisper", "parakeet", []string{"whisper"}},
+		{"only unknown names falls back to all", "bogus", "", everyModel},
 	}
 	for _, c := range cases {
-		got := ids(enabledModels(c.env, c.build))
-		if len(got) != len(c.want) {
-			t.Errorf("env=%q build=%q: got %v, want %v", c.env, c.build, got, c.want)
-			continue
-		}
-		for i := range got {
-			if got[i] != c.want[i] {
-				t.Errorf("env=%q build=%q: got %v, want %v", c.env, c.build, got, c.want)
+		t.Run(c.name, func(t *testing.T) {
+			var got []string
+			for _, model := range chooseModels(c.fromEnvironment, c.fromBuild) {
+				got = append(got, model.ID)
 			}
-		}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("chooseModels(%q, %q) = %v, want %v", c.fromEnvironment, c.fromBuild, got, c.want)
+			}
+		})
 	}
 }

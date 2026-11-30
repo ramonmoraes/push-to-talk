@@ -6,182 +6,185 @@ import (
 	"time"
 )
 
-// ModelManager loads models on demand and unloads them once they have been idle
-// for ttl. The app runs in the background all the time, so models should not hold
-// ~1.8 GB each while unused, but reloading on every recording would add latency.
+type ModelState string
+
+const (
+	ModelUnloaded ModelState = "unloaded"
+	ModelLoading  ModelState = "loading"
+	ModelReady    ModelState = "ready"
+	ModelFailed   ModelState = "error"
+)
+
+const (
+	UnloadedBecauseIdle = "idle"
+	UnloadedOnRequest   = "manual"
+)
+
 type ModelManager struct {
-	dir     string
-	ttl     time.Duration
-	onEvent func(ModelEvent)
-
-	slots  map[string]*slot
-	loadMu sync.Mutex // one load at a time, so each model's load time and memory are measured on their own
-	stop   chan struct{}
+	modelsDir         string
+	idleTimeout       time.Duration
+	publish           func(ModelEvent)
+	slots             map[string]*modelSlot
+	loadOneAtATimeMu  sync.Mutex
+	stopIdleUnloading chan struct{}
 }
 
-type slot struct {
-	mu       sync.Mutex // held for the whole load, so Acquire waits for a load in progress
-	engine   Model
-	inUse    int // callers between Acquire and Release; never unloaded while > 0
-	lastUsed time.Time
-	lastLoad *LoadStats
-	loadErr  string
+type modelSlot struct {
+	mu            sync.Mutex
+	model         LoadedModel
+	activeUsers   int
+	lastUsedAt    time.Time
+	lastLoadStats *LoadStats
+	loadError     string
 }
 
-func NewModelManager(dir string, ttl time.Duration, onEvent func(ModelEvent)) *ModelManager {
-	m := &ModelManager{dir: dir, ttl: ttl, onEvent: onEvent, slots: map[string]*slot{}, stop: make(chan struct{})}
-	for _, info := range modelList {
-		m.slots[info.ID] = &slot{}
+func NewModelManager(modelsDir string, idleTimeout time.Duration, publish func(ModelEvent)) *ModelManager {
+	m := &ModelManager{
+		modelsDir:         modelsDir,
+		idleTimeout:       idleTimeout,
+		publish:           publish,
+		slots:             map[string]*modelSlot{},
+		stopIdleUnloading: make(chan struct{}),
 	}
-	go m.janitor()
+	for _, info := range enabledModelList {
+		m.slots[info.ID] = &modelSlot{}
+	}
+	go m.unloadIdleModelsUntilClosed()
 	return m
 }
 
-func (m *ModelManager) expiresAt(s *slot) int64 { return s.lastUsed.Add(m.ttl).UnixMilli() }
+func (m *ModelManager) unloadsAtUnixMs(s *modelSlot) int64 {
+	return s.lastUsedAt.Add(m.idleTimeout).UnixMilli()
+}
 
-// Acquire returns the model, loading it first if needed (blocking until it is loaded).
-// The model will not be unloaded until the matching Release.
-func (m *ModelManager) Acquire(id string) (Model, error) {
-	s, ok := m.slots[id]
-	if !ok {
+func (m *ModelManager) Acquire(id string) (LoadedModel, error) {
+	s, known := m.slots[id]
+	if !known {
 		return nil, fmt.Errorf("unknown model %q", id)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.engine == nil {
-		if err := m.load(id, s); err != nil {
+	if s.model == nil {
+		if err := m.loadLocked(id, s); err != nil {
 			return nil, err
 		}
 	}
-	s.inUse++
-	s.lastUsed = time.Now()
-	return s.engine, nil
+	s.activeUsers++
+	s.lastUsedAt = time.Now()
+	return s.model, nil
 }
 
-// Release marks the model as idle again and returns when it will be unloaded (unix ms).
-func (m *ModelManager) Release(id string) int64 {
+func (m *ModelManager) Release(id string) (unloadsAtUnixMs int64) {
 	s := m.slots[id]
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.inUse--
-	s.lastUsed = time.Now()
-	return m.expiresAt(s)
+	s.activeUsers--
+	s.lastUsedAt = time.Now()
+	return m.unloadsAtUnixMs(s)
 }
 
-// load runs with s.mu held.
-func (m *ModelManager) load(id string, s *slot) error {
-	m.onEvent(ModelEvent{ID: id, State: "loading"})
-	m.loadMu.Lock()
-	defer m.loadMu.Unlock()
+func (m *ModelManager) loadLocked(id string, s *modelSlot) error {
+	m.publish(ModelEvent{ID: id, State: ModelLoading})
+	m.loadOneAtATimeMu.Lock()
+	defer m.loadOneAtATimeMu.Unlock()
 
-	before := footprint()
+	footprintBefore := memoryFootprint()
 	start := time.Now()
-	e, err := loaders[id](m.dir)
+	model, err := loaders[id](m.modelsDir)
 	if err != nil {
-		s.loadErr = err.Error()
-		m.onEvent(ModelEvent{ID: id, State: "error", Error: err.Error()})
+		s.loadError = err.Error()
+		m.publish(ModelEvent{ID: id, State: ModelFailed, Error: err.Error()})
 		return err
 	}
-	s.engine, s.loadErr, s.lastUsed = e, "", time.Now()
-	s.lastLoad = &LoadStats{
-		Ms:    time.Since(start).Milliseconds(),
-		MemMB: float64(int64(footprint())-int64(before)) / mb,
+	s.model, s.loadError, s.lastUsedAt = model, "", time.Now()
+	s.lastLoadStats = &LoadStats{
+		DurationMs:        time.Since(start).Milliseconds(),
+		FootprintGrowthMB: float64(int64(memoryFootprint())-int64(footprintBefore)) / bytesPerMB,
 	}
-	m.onEvent(ModelEvent{ID: id, State: "ready", Load: s.lastLoad, ExpiresAt: m.expiresAt(s)})
+	m.publish(ModelEvent{ID: id, State: ModelReady, Load: s.lastLoadStats, UnloadsAtUnixMs: m.unloadsAtUnixMs(s)})
 	return nil
 }
 
-// Prewarm loads the given models one after another, in order, if they are not loaded yet.
-// Called when recording starts, so loading overlaps with the user talking.
-func (m *ModelManager) Prewarm(order []string) {
-	for _, id := range order {
-		if _, err := m.Acquire(id); err == nil {
-			m.Release(id)
-		}
-	}
-}
-
-// Touch resets the idle timer of every loaded model.
-func (m *ModelManager) Touch() {
+func (m *ModelManager) ResetIdleTimers() {
 	for id, s := range m.slots {
 		s.mu.Lock()
-		if s.engine != nil {
-			s.lastUsed = time.Now()
-			m.onEvent(ModelEvent{ID: id, State: "ready", ExpiresAt: m.expiresAt(s)}) // no Load: nothing was loaded
+		if s.model != nil {
+			s.lastUsedAt = time.Now()
+			m.publish(ModelEvent{ID: id, State: ModelReady, UnloadsAtUnixMs: m.unloadsAtUnixMs(s)})
 		}
 		s.mu.Unlock()
 	}
 }
 
-// UnloadAll frees every model that is not in use right now.
-func (m *ModelManager) UnloadAll(reason string) {
+func (m *ModelManager) UnloadAllNotInUse(reason string) {
 	for id, s := range m.slots {
 		s.mu.Lock()
-		if s.engine != nil && s.inUse == 0 {
-			m.unload(id, s, reason)
+		if s.model != nil && s.activeUsers == 0 {
+			m.unloadLocked(id, s, reason)
 		}
 		s.mu.Unlock()
 	}
 }
 
-// unload runs with s.mu held.
-func (m *ModelManager) unload(id string, s *slot, reason string) {
-	s.engine.Close()
-	s.engine = nil
-	m.onEvent(ModelEvent{ID: id, State: "unloaded", Reason: reason})
+func (m *ModelManager) unloadLocked(id string, s *modelSlot, reason string) {
+	s.model.Close()
+	s.model = nil
+	m.publish(ModelEvent{ID: id, State: ModelUnloaded, Reason: reason})
 }
 
-func (m *ModelManager) janitor() {
-	every := min(30*time.Second, max(time.Second, m.ttl/10))
-	t := time.NewTicker(every)
-	defer t.Stop()
+func (m *ModelManager) unloadIdleModelsUntilClosed() {
+	checkEvery := min(30*time.Second, max(time.Second, m.idleTimeout/10))
+	ticker := time.NewTicker(checkEvery)
+	defer ticker.Stop()
 	for {
 		select {
-		case <-m.stop:
+		case <-m.stopIdleUnloading:
 			return
-		case <-t.C:
+		case <-ticker.C:
 		}
 		for id, s := range m.slots {
-			if !s.mu.TryLock() { // loading right now
+			loadingRightNow := !s.mu.TryLock()
+			if loadingRightNow {
 				continue
 			}
-			if s.engine != nil && s.inUse == 0 && time.Since(s.lastUsed) >= m.ttl {
-				m.unload(id, s, "idle")
+			idleTooLong := s.model != nil && s.activeUsers == 0 && time.Since(s.lastUsedAt) >= m.idleTimeout
+			if idleTooLong {
+				m.unloadLocked(id, s, UnloadedBecauseIdle)
 			}
 			s.mu.Unlock()
 		}
 	}
 }
 
-// Status reports each model's current state, for when the page (re)loads.
 func (m *ModelManager) Status() []ModelEvent {
-	out := make([]ModelEvent, 0, len(modelList))
-	for _, info := range modelList {
+	statuses := make([]ModelEvent, 0, len(enabledModelList))
+	for _, info := range enabledModelList {
 		s := m.slots[info.ID]
-		if !s.mu.TryLock() {
-			out = append(out, ModelEvent{ID: info.ID, State: "loading"})
+		loadingRightNow := !s.mu.TryLock()
+		if loadingRightNow {
+			statuses = append(statuses, ModelEvent{ID: info.ID, State: ModelLoading})
 			continue
 		}
-		ev := ModelEvent{ID: info.ID, State: "unloaded", Load: s.lastLoad}
+		status := ModelEvent{ID: info.ID, State: ModelUnloaded, Load: s.lastLoadStats}
 		switch {
-		case s.engine != nil:
-			ev.State, ev.ExpiresAt = "ready", m.expiresAt(s)
-		case s.loadErr != "":
-			ev.State, ev.Error = "error", s.loadErr
+		case s.model != nil:
+			status.State, status.UnloadsAtUnixMs = ModelReady, m.unloadsAtUnixMs(s)
+		case s.loadError != "":
+			status.State, status.Error = ModelFailed, s.loadError
 		}
 		s.mu.Unlock()
-		out = append(out, ev)
+		statuses = append(statuses, status)
 	}
-	return out
+	return statuses
 }
 
 func (m *ModelManager) Close() {
-	close(m.stop)
+	close(m.stopIdleUnloading)
 	for _, s := range m.slots {
 		s.mu.Lock()
-		if s.engine != nil {
-			s.engine.Close()
-			s.engine = nil
+		if s.model != nil {
+			s.model.Close()
+			s.model = nil
 		}
 		s.mu.Unlock()
 	}

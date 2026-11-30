@@ -6,53 +6,55 @@ import (
 	"strings"
 )
 
-// buildModels is set at build time (`make build MODELS=...` passes
-// -ldflags "-X main.buildModels=..."), so a packaged app keeps the choice.
-var buildModels string
+const (
+	envEnabledModels = "PTT_MODELS"
+	allModelsKeyword = "all"
+)
 
-// modelList is the models this run of the app uses, chosen by the PTT_MODELS
-// environment variable (set by `make dev` / `make test` from MODELS), else by
-// buildModels, else all of them. Example: PTT_MODELS=nemotron,parakeet.
-var modelList = enabledModels(os.Getenv("PTT_MODELS"), buildModels)
+var modelsChosenAtBuildTime string
 
-func enabledModels(sources ...string) []ModelInfo {
-	spec := ""
-	for _, s := range sources {
-		if strings.TrimSpace(s) != "" {
-			spec = s
-			break
-		}
+var enabledModelList = chooseModels(os.Getenv(envEnabledModels), modelsChosenAtBuildTime)
+
+func chooseModels(specsInPriorityOrder ...string) []ModelInfo {
+	spec := firstNonBlank(specsInPriorityOrder...)
+	if spec == "" || spec == allModelsKeyword {
+		return modelsInLoadingPriority
 	}
-	if spec == "" || strings.TrimSpace(spec) == "all" {
-		return allModels
-	}
-	want := map[string]bool{}
+	requested := map[string]bool{}
 	for _, id := range strings.Split(spec, ",") {
-		want[strings.ToLower(strings.TrimSpace(id))] = true
+		requested[strings.ToLower(strings.TrimSpace(id))] = true
 	}
-	var out []ModelInfo
-	for _, m := range allModels { // keep priority order
-		if want[m.ID] {
-			out = append(out, m)
-			delete(want, m.ID)
+	var chosen []ModelInfo
+	for _, model := range modelsInLoadingPriority {
+		if requested[model.ID] {
+			chosen = append(chosen, model)
+			delete(requested, model.ID)
 		}
 	}
-	for id := range want {
-		if id != "" {
-			fmt.Fprintf(os.Stderr, "push-to-talk: ignoring unknown model %q in %q (known: nemotron, parakeet, whisper)\n", id, spec)
+	for unknown := range requested {
+		if unknown != "" {
+			fmt.Fprintf(os.Stderr, "push-to-talk: ignoring unknown model %q in %q (known: nemotron, parakeet, whisper)\n", unknown, spec)
 		}
 	}
-	if len(out) == 0 {
+	if len(chosen) == 0 {
 		fmt.Fprintf(os.Stderr, "push-to-talk: no known models in %q; using all\n", spec)
-		return allModels
+		return modelsInLoadingPriority
 	}
-	return out
+	return chosen
 }
 
-// modelEnabled reports whether id is in this run's model list.
+func firstNonBlank(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
 func modelEnabled(id string) bool {
-	for _, m := range modelList {
-		if m.ID == id {
+	for _, model := range enabledModelList {
+		if model.ID == id {
 			return true
 		}
 	}

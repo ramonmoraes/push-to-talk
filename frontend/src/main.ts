@@ -20,6 +20,9 @@ type LiveEvent = {
 type ProcessStats = {memMB: number; residentMB: number; cpuPercent: number};
 type RunRow = {run: number; audio: number; language: string; results: Record<string, LiveStats>};
 
+const MIC_RING_MAX_GROWTH = 0.4;
+const MIC_RING_SENSITIVITY = 0.9;
+
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const mic = $<HTMLButtonElement>('mic');
 const ring = $<HTMLSpanElement>('ring');
@@ -38,20 +41,19 @@ type Card = {
 };
 const cards = new Map<string, Card>();
 const rows: RunRow[] = [];
-let modelIds: string[] = []; // models enabled for this run of the app (make … MODELS=…)
+let enabledModelIds: string[] = [];
 
 let recording = false;
-let finishing = false; // models still finalising the last recording
+let modelsStillFinalising = false;
 let currentRun = 0;
 let startedAt = 0;
 let timer = 0;
 
-// ---------- settings (remembered per viewer) ----------
 function remembered(key: string, fallback: string) {
   try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; }
 }
 function remember(key: string, value: string) {
-  try { localStorage.setItem(key, value); } catch { /* storage unavailable */ }
+  try { localStorage.setItem(key, value); } catch { return; }
 }
 
 const language = (() => {
@@ -77,9 +79,8 @@ const selectedModels = (() => {
   let on = new Set<string>();
   const paint = () => {
     el.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(on.has(b.dataset.value!))));
-    for (const [id, c] of cards) if (!recording && !finishing) c.root.dataset.state = on.has(id) ? stateOf(c) : 'off';
+    for (const [id, c] of cards) if (!recording && !modelsStillFinalising) c.root.dataset.state = on.has(id) ? stateOf(c) : 'off';
   };
-  // Called once the enabled models are known.
   const init = (models: {id: string; name: string}[]) => {
     el.innerHTML = models.map((m) => `<button data-value="${m.id}">${esc(m.name)}</button>`).join('');
     el.hidden = models.length < 2;
@@ -92,7 +93,8 @@ const selectedModels = (() => {
     if (!b?.dataset.value || recording) return;
     const next = new Set(on);
     if (next.has(b.dataset.value)) next.delete(b.dataset.value); else next.add(b.dataset.value);
-    if (next.size === 0) return; // keep at least one
+    const wouldDeselectEveryModel = next.size === 0;
+    if (wouldDeselectEveryModel) return;
     on = next;
     remember('models', [...on].join(','));
     paint();
@@ -100,7 +102,6 @@ const selectedModels = (() => {
   return {get: () => [...on], paint, init};
 })();
 
-// ---------- formatting ----------
 const ms = (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${Math.round(v)} ms`);
 const mbText = (v: number) => (Math.abs(v) >= 1024 ? `${(v / 1024).toFixed(2)} GB` : `${Math.round(v)} MB`);
 const avg = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
@@ -110,7 +111,6 @@ const clock = (secs: number) => {
 };
 const esc = (s: string) => s.replace(/[&<>"]/g, (ch) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[ch]!));
 
-// ---------- model cards ----------
 function card(id: string, label: string, method: string) {
   const root = document.createElement('article');
   root.className = 'card';
@@ -232,10 +232,9 @@ function onLive(ev: LiveEvent) {
   renderMetrics(ev.id);
 }
 
-// Count down "unloads in m:ss".
-window.setInterval(() => { for (const id of cards.keys()) paintBadge(id); }, 1000);
+const refreshUnloadCountdowns = () => { for (const id of cards.keys()) paintBadge(id); };
+window.setInterval(refreshUnloadCountdowns, 1000);
 
-// ---------- history ----------
 function renderHistory() {
   historyEl.hidden = rows.length === 0;
   const cell = (s?: LiveStats) =>
@@ -243,14 +242,14 @@ function renderHistory() {
   runsEl.innerHTML = rows.slice().reverse().map((r) => `
     <tr>
       <td>${r.run}</td><td>${r.audio.toFixed(1)} s</td><td>${langName[r.language] ?? r.language}</td>
-      ${modelIds.map((id) => `<td>${cell(r.results[id])}</td>`).join('')}
+      ${enabledModelIds.map((id) => `<td>${cell(r.results[id])}</td>`).join('')}
     </tr>`).join('');
   const foot = historyEl.querySelector('tfoot') ?? historyEl.querySelector('table')!.createTFoot();
   const avgCell = (id: string) => {
     const warm = rows.map((r) => r.results[id]).filter((x) => x && !x.cold && x.firstTextMs);
     return warm.length ? `${ms(avg(warm.map((x) => x.firstTextMs)))} / ${ms(avg(warm.map((x) => x.finalAfterStopMs)))}` : '–';
   };
-  foot.innerHTML = `<tr><td colspan="3">Average (warm runs)</td>${modelIds.map((id) => `<td>${avgCell(id)}</td>`).join('')}</tr>`;
+  foot.innerHTML = `<tr><td colspan="3">Average (warm runs)</td>${enabledModelIds.map((id) => `<td>${avgCell(id)}</td>`).join('')}</tr>`;
   for (const id of cards.keys()) renderMetrics(id);
 }
 
@@ -259,10 +258,9 @@ $<HTMLButtonElement>('clear').addEventListener('click', () => {
   renderHistory();
 });
 
-// ---------- recording ----------
 function refreshButtons() {
-  mic.disabled = finishing && !recording;
-  unloadBtn.disabled = recording || finishing;
+  mic.disabled = modelsStillFinalising && !recording;
+  unloadBtn.disabled = recording || modelsStillFinalising;
 }
 
 function tick() {
@@ -272,7 +270,7 @@ function tick() {
 
 async function toggle() {
   if (!recording) {
-    if (finishing) return;
+    if (modelsStillFinalising) return;
     let res;
     try {
       res = await StartRecording({models: selectedModels.get(), language: language()});
@@ -304,7 +302,7 @@ async function toggle() {
   }
 
   recording = false;
-  finishing = true;
+  modelsStillFinalising = true;
   window.clearInterval(timer);
   mic.classList.remove('recording');
   mic.setAttribute('aria-label', 'Start recording');
@@ -313,13 +311,13 @@ async function toggle() {
   const row = rows.find((r) => r.run === res.run);
   if (row) row.audio = res.audioSeconds;
   refreshButtons();
-  status.textContent = `${res.audioSeconds.toFixed(1)}s of audio · finishing…`;
+  status.textContent = `${res.audioSeconds.toFixed(1)}s of audio · modelsStillFinalising…`;
   for (const id of cards.keys()) paintBadge(id);
 }
 
 EventsOn('run:done', (run: number) => {
   if (run !== currentRun) return;
-  finishing = false;
+  modelsStillFinalising = false;
   refreshButtons();
   renderHistory();
   const r = rows.find((x) => x.run === run);
@@ -338,8 +336,7 @@ unloadBtn.addEventListener('click', () => UnloadModels());
 
 EventsOn('level', (level: number) => {
   if (!recording) return;
-  // RMS of speech is roughly 0.01–0.3; map it to a ring that grows up to 40%.
-  const scale = 1 + Math.min(0.4, Math.sqrt(level) * 0.9);
+  const scale = 1 + Math.min(MIC_RING_MAX_GROWTH, Math.sqrt(level) * MIC_RING_SENSITIVITY);
   ring.style.transform = `scale(${scale.toFixed(3)})`;
 });
 EventsOn('model', onModel);
@@ -351,7 +348,7 @@ EventsOn('stats', (s: ProcessStats) => {
 
 (async () => {
   const info = await ModelInfo();
-  modelIds = info.map((m) => m.id);
+  enabledModelIds = info.map((m) => m.id);
   for (const m of info) card(m.id, m.label, m.method);
   $<HTMLElement>('runs-head').innerHTML =
     `<th>#</th><th>Audio</th><th>Language</th>${info.map((m) => `<th>${esc(m.name)}</th>`).join('')}`;

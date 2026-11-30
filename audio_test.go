@@ -5,22 +5,21 @@ import (
 	"time"
 )
 
-// Starts and stops the microphone several times, like repeated recordings in the UI.
-func TestRecorderStartStop(t *testing.T) {
-	r, err := NewRecorder()
+func TestRecorderCapturesAudioAcrossRepeatedStartStopWithoutCrashing(t *testing.T) {
+	recorder, err := NewRecorder()
 	if err != nil {
 		t.Skip(err)
 	}
-	defer r.Close()
-	for i := 0; i < 4; i++ {
-		if err := r.Start(); err != nil {
+	defer recorder.Close()
+	for round := 0; round < 4; round++ {
+		if err := recorder.Start(); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(700 * time.Millisecond)
-		s := r.Stop()
-		t.Logf("round %d: %d samples (%.2fs)", i, len(s), float64(len(s))/sampleRate)
-		if len(s) == 0 {
-			t.Errorf("round %d: no samples captured", i)
+		captured := recorder.Stop()
+		t.Logf("round %d: %d samples (%.2fs)", round, len(captured), float64(len(captured))/sampleRate)
+		if len(captured) == 0 {
+			t.Errorf("round %d: no samples captured", round)
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
