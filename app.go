@@ -102,6 +102,12 @@ type App struct {
 	stopPumping         chan struct{}
 	recordingsFinishing atomic.Int32
 	lastRunNumber       atomic.Int64
+
+	microphoneWarmedForTalkKey bool
+	talkKeyRun                 int64
+	talkKey                    *capsLockTalkKey
+	modelsInstalledOnDisk      []ModelInfo
+	talkKeyModelID             string
 }
 
 var selfTestHook func(*App)
@@ -169,6 +175,20 @@ func (a *App) startup(ctx context.Context) {
 	a.models = NewModelManager(modelsDir, a.idleTimeBeforeUnload, a.publishModelEvent)
 	runtime.LogInfof(ctx, "models load on first recording and unload after %s idle", a.idleTimeBeforeUnload)
 
+	installMenuBarIcon(a.openWindow, a.showLogs, a.quit)
+	a.modelsInstalledOnDisk = installedModels(modelsDir)
+	a.talkKeyModelID = chooseTalkKeyModel(loadSettings().TalkKeyModel, a.modelsInstalledOnDisk)
+	listModelsInMenuBar(a.modelsInstalledOnDisk, a.talkKeyModelID)
+	onModelChosenFromMenuBar(a.useModelForTalkKey)
+	runtime.LogInfof(ctx, "Caps Lock dictation uses %s", a.talkKeyModelID)
+	go turnTalkKeyEdgesIntoGestures(talkKeyEdges, holdLongerThanThisToTalk, talkKeyGestures{
+		pressed:     a.warmMicrophoneInCaseThisBecomesAHold,
+		tapped:      a.discardWarmMicrophoneAndToggleCapsLock,
+		holdStarted: a.startTalkKeyRecording,
+		holdEnded:   a.stopTalkKeyRecording,
+	})
+	a.talkKey = startCapsLockTalkKey(func(format string, args ...any) { runtime.LogInfof(ctx, format, args...) })
+
 	go a.publishProcessStatsEverySecond()
 	if selfTestHook != nil {
 		go selfTestHook(a)
@@ -195,6 +215,9 @@ func (a *App) publishLiveEvent(event LiveEvent) {
 }
 
 func (a *App) shutdown(_ context.Context) {
+	if a.talkKey != nil {
+		a.talkKey.Release()
+	}
 	if a.recorder != nil {
 		a.recorder.Close()
 	}
@@ -247,6 +270,10 @@ func normalizedLanguage(choice string) string {
 }
 
 func (a *App) StartRecording(options RunOptions) (StartResult, error) {
+	return a.startRecording(options, false)
+}
+
+func (a *App) startRecording(options RunOptions, typeLiveIntoFrontApp bool) (StartResult, error) {
 	if a.recorder == nil {
 		return StartResult{}, errNoMicrophone
 	}
@@ -263,7 +290,9 @@ func (a *App) StartRecording(options RunOptions) (StartResult, error) {
 		return StartResult{}, errors.New("select at least one model")
 	}
 
-	if err := a.recorder.Start(); err != nil {
+	if a.microphoneWarmedForTalkKey {
+		a.microphoneWarmedForTalkKey = false
+	} else if err := a.recorder.Start(); err != nil {
 		return StartResult{}, err
 	}
 	recording := &liveRecording{
@@ -272,13 +301,32 @@ func (a *App) StartRecording(options RunOptions) (StartResult, error) {
 		audio:     &recordingAudio{},
 		startedAt: time.Now(),
 		stopped:   make(chan struct{}),
-		publish:   a.publishLiveEvent,
+	}
+	if typeLiveIntoFrontApp {
+		recording.typistIntoFrontApp = startAppendOnlyTypist(keystrokesIntoFrontApp{})
+		showOverlay("", "")
+	}
+	recording.publish = func(event LiveEvent) {
+		typist := recording.typistIntoFrontApp
+		switch {
+		case event.State == LiveFinal:
+			recording.rememberTranscript(event.CommittedText)
+			if typist != nil {
+				showOverlay(lastPartThatFitsTheOverlay(event.CommittedText, ""))
+				typist.FinishWith(event.CommittedText)
+			}
+		case event.State == LiveListening && typist != nil:
+			showOverlay(lastPartThatFitsTheOverlay(event.CommittedText, event.ProvisionalText))
+			typist.TypeFinishedPhrases(event.CommittedText)
+		}
+		a.publishLiveEvent(event)
 	}
 	a.recordingInProgress = recording
 	a.stopPumping = make(chan struct{})
 	a.models.ResetIdleTimers()
 	a.recordingsFinishing.Add(1)
 
+	showIndicator(IndicatorRecording)
 	go a.pumpMicrophoneIntoRecording(recording, a.stopPumping)
 	go a.loadInPriorityOrderAndStream(recording, ids)
 	return StartResult{Run: recording.number, ModelIDs: ids}, nil
@@ -312,6 +360,8 @@ func (a *App) loadInPriorityOrderAndStream(recording *liveRecording, ids []strin
 		higherPriorityLoaded = thisLoaded
 	}
 	workers.Wait()
+	a.finishTypingIfLive(recording)
+	showIndicator(IndicatorIdle)
 	runtime.EventsEmit(a.ctx, eventRunFinished, recording.number)
 }
 
@@ -357,8 +407,123 @@ func (a *App) StopRecording() StopResult {
 	if alreadyPumped := recording.audio.Len(); alreadyPumped < len(everythingRecorded) {
 		recording.audio.Append(everythingRecorded[alreadyPumped:])
 	}
+	showIndicator(IndicatorTranscribing)
 	recording.stoppedAt = time.Now()
 	recording.audio.End()
 	close(recording.stopped)
 	return StopResult{Run: recording.number, AudioSeconds: float64(len(everythingRecorded)) / sampleRate}
+}
+
+func (a *App) openWindow() {
+	bringAppToFront()
+	runtime.WindowShow(a.ctx)
+	runtime.WindowUnminimise(a.ctx)
+}
+
+func (a *App) showLogs() {
+	if err := openLogInConsoleSoItUpdatesLive(); err != nil {
+		runtime.LogErrorf(a.ctx, "could not open %s: %v", logFilePath(), err)
+	}
+}
+
+func (a *App) quit() {
+	a.StopRecording()
+	runtime.Quit(a.ctx)
+}
+
+func (a *App) warmMicrophoneInCaseThisBecomesAHold() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	busy := a.recorder == nil || a.recordingInProgress != nil || a.recordingsFinishing.Load() > 0 || a.microphoneWarmedForTalkKey
+	if busy {
+		return
+	}
+	if err := a.recorder.Start(); err != nil {
+		runtime.LogErrorf(a.ctx, "talk key: %v", err)
+		return
+	}
+	a.microphoneWarmedForTalkKey = true
+}
+
+func (a *App) discardWarmMicrophoneAndToggleCapsLock() {
+	runtime.LogInfo(a.ctx, "talk key: tap, toggling Caps Lock")
+	toggleCapsLockLikeANormalPress()
+	a.discardWarmMicrophone()
+}
+
+func (a *App) discardWarmMicrophone() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.microphoneWarmedForTalkKey {
+		a.microphoneWarmedForTalkKey = false
+		a.recorder.Stop()
+	}
+}
+
+const preferredTalkKeyModel = "parakeet"
+
+func (a *App) currentTalkKeyModel() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.talkKeyModelID
+}
+
+func (a *App) useModelForTalkKey(modelID string) {
+	a.mu.Lock()
+	a.talkKeyModelID = modelID
+	a.mu.Unlock()
+	listModelsInMenuBar(a.modelsInstalledOnDisk, modelID)
+	if err := saveSettings(savedSettings{TalkKeyModel: modelID}); err != nil {
+		runtime.LogErrorf(a.ctx, "could not save the model choice: %v", err)
+	}
+	runtime.LogInfof(a.ctx, "Caps Lock dictation now uses %s, from the next hold", modelID)
+}
+
+func (a *App) startTalkKeyRecording() {
+	runtime.LogInfo(a.ctx, "talk key: held, recording")
+	started, err := a.startRecording(RunOptions{ModelIDs: []string{a.currentTalkKeyModel()}, Language: LangAutoEnglishOrPortuguese}, true)
+	if err != nil {
+		runtime.LogInfof(a.ctx, "talk key: not recording: %v", err)
+		a.discardWarmMicrophone()
+		return
+	}
+	a.mu.Lock()
+	a.talkKeyRun = started.Run
+	a.mu.Unlock()
+}
+
+func (a *App) stopTalkKeyRecording() {
+	a.mu.Lock()
+	run := a.talkKeyRun
+	a.talkKeyRun = 0
+	stillOurRecording := run != 0 && a.recordingInProgress != nil && a.recordingInProgress.number == run
+	a.mu.Unlock()
+	if !stillOurRecording {
+		return
+	}
+	stopped := a.StopRecording()
+	runtime.LogInfof(a.ctx, "talk key: released after %.1fs of audio, transcribing", stopped.AudioSeconds)
+}
+
+func (a *App) finishTypingIfLive(recording *liveRecording) {
+	typist := recording.typistIntoFrontApp
+	if typist == nil {
+		return
+	}
+	typist.FinishWith(recording.finalTranscript())
+	textChangedAfterTypingIt := typist.WaitUntilEverythingIsTyped()
+	hideOverlay()
+	a.saveRecordingForDiagnosis(recording)
+	runtime.LogInfof(a.ctx, "run %d: typed %q into the front app", recording.number, recording.finalTranscript())
+	if textChangedAfterTypingIt {
+		runtime.LogInfof(a.ctx, "run %d: the model changed text that was already typed; the typed version was kept", recording.number)
+	}
+}
+
+func (a *App) saveRecordingForDiagnosis(recording *liveRecording) {
+	audio := recording.audio.Slice(0, recording.audio.Len())
+	runtime.LogInfof(a.ctx, "run %d: loudness every 0.5s: %s", recording.number, loudnessEveryHalfSecond(audio))
+	if err := writeMono16kWav(lastRecordingPath(), audio); err != nil {
+		runtime.LogErrorf(a.ctx, "could not save %s: %v", lastRecordingPath(), err)
+	}
 }
