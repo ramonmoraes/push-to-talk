@@ -80,6 +80,12 @@ func wholeClipRecognizerDefaults() sherpa.OfflineRecognizerConfig {
 	return config
 }
 
+var modelDirectoryName = map[string]string{
+	"nemotron": "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11",
+	"parakeet": "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+	"whisper":  "sherpa-onnx-whisper-turbo",
+}
+
 func requireFiles(paths ...string) error {
 	for _, path := range paths {
 		if _, err := os.Stat(path); err != nil {
@@ -90,7 +96,7 @@ func requireFiles(paths ...string) error {
 }
 
 func LoadParakeet(modelsDir string) (*WholeClipEngine, error) {
-	dir := filepath.Join(modelsDir, "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8")
+	dir := filepath.Join(modelsDir, modelDirectoryName["parakeet"])
 	config := wholeClipRecognizerDefaults()
 	config.ModelConfig.Transducer.Encoder = filepath.Join(dir, "encoder.int8.onnx")
 	config.ModelConfig.Transducer.Decoder = filepath.Join(dir, "decoder.int8.onnx")
@@ -110,7 +116,7 @@ func LoadParakeet(modelsDir string) (*WholeClipEngine, error) {
 }
 
 func LoadWhisper(modelsDir string) (*WholeClipEngine, error) {
-	dir := filepath.Join(modelsDir, "sherpa-onnx-whisper-turbo")
+	dir := filepath.Join(modelsDir, modelDirectoryName["whisper"])
 	config := wholeClipRecognizerDefaults()
 	config.ModelConfig.Whisper.Encoder = filepath.Join(dir, "turbo-encoder.int8.onnx")
 	config.ModelConfig.Whisper.Decoder = filepath.Join(dir, "turbo-decoder.int8.onnx")
@@ -198,7 +204,7 @@ func (e *WholeClipEngine) Close() {
 }
 
 func LoadNemotron(modelsDir string) (*StreamingEngine, error) {
-	dir := filepath.Join(modelsDir, "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11")
+	dir := filepath.Join(modelsDir, modelDirectoryName["nemotron"])
 	config := sherpa.OnlineRecognizerConfig{}
 	config.FeatConfig.SampleRate = sampleRate
 	config.FeatConfig.FeatureDim = defaultFeatureDim

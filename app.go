@@ -106,6 +106,8 @@ type App struct {
 	microphoneWarmedForTalkKey bool
 	talkKeyRun                 int64
 	talkKey                    *capsLockTalkKey
+	modelsInstalledOnDisk      []ModelInfo
+	talkKeyModelID             string
 }
 
 var selfTestHook func(*App)
@@ -174,6 +176,11 @@ func (a *App) startup(ctx context.Context) {
 	runtime.LogInfof(ctx, "models load on first recording and unload after %s idle", a.idleTimeBeforeUnload)
 
 	installMenuBarIcon(a.openWindow, a.showLogs, a.quit)
+	a.modelsInstalledOnDisk = installedModels(modelsDir)
+	a.talkKeyModelID = chooseTalkKeyModel(loadSettings().TalkKeyModel, a.modelsInstalledOnDisk)
+	listModelsInMenuBar(a.modelsInstalledOnDisk, a.talkKeyModelID)
+	onModelChosenFromMenuBar(a.useModelForTalkKey)
+	runtime.LogInfof(ctx, "Caps Lock dictation uses %s", a.talkKeyModelID)
 	go turnTalkKeyEdgesIntoGestures(talkKeyEdges, holdLongerThanThisToTalk, talkKeyGestures{
 		pressed:     a.warmMicrophoneInCaseThisBecomesAHold,
 		tapped:      a.discardWarmMicrophoneAndToggleCapsLock,
@@ -455,16 +462,26 @@ func (a *App) discardWarmMicrophone() {
 
 const preferredTalkKeyModel = "parakeet"
 
-func talkKeyModel() string {
-	if modelEnabled(preferredTalkKeyModel) {
-		return preferredTalkKeyModel
+func (a *App) currentTalkKeyModel() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.talkKeyModelID
+}
+
+func (a *App) useModelForTalkKey(modelID string) {
+	a.mu.Lock()
+	a.talkKeyModelID = modelID
+	a.mu.Unlock()
+	listModelsInMenuBar(a.modelsInstalledOnDisk, modelID)
+	if err := saveSettings(savedSettings{TalkKeyModel: modelID}); err != nil {
+		runtime.LogErrorf(a.ctx, "could not save the model choice: %v", err)
 	}
-	return enabledModelList[0].ID
+	runtime.LogInfof(a.ctx, "Caps Lock dictation now uses %s, from the next hold", modelID)
 }
 
 func (a *App) startTalkKeyRecording() {
 	runtime.LogInfo(a.ctx, "talk key: held, recording")
-	started, err := a.startRecording(RunOptions{ModelIDs: []string{talkKeyModel()}, Language: LangAutoEnglishOrPortuguese}, true)
+	started, err := a.startRecording(RunOptions{ModelIDs: []string{a.currentTalkKeyModel()}, Language: LangAutoEnglishOrPortuguese}, true)
 	if err != nil {
 		runtime.LogInfof(a.ctx, "talk key: not recording: %v", err)
 		a.discardWarmMicrophone()

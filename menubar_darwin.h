@@ -10,5 +10,7 @@ enum {
 void pttInstallMenuBarIcon(void);
 void pttShowIndicator(int indicator);
 void pttBringAppToFront(void);
+void pttClearModelMenu(void);
+void pttAddModelMenuItem(const char *modelID, const char *title, const char *detail, int chosen);
 
 #endif

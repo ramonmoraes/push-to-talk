@@ -51,6 +51,10 @@ Click the icon to open:
 Open Window
 Show Logs
 ───────────
+Model ▸  NVIDIA Nemotron 3.5 Streaming
+       ✓ NVIDIA Parakeet TDT 0.6B v3
+         OpenAI Whisper large-v3-turbo
+───────────
 Quit Push to Talk
 ```
 
@@ -59,6 +63,10 @@ Quit Push to Talk
   `~/Library/Logs/Push to Talk/push-to-talk.log`. It holds each tap and hold, each
   recording and each transcript. The last session is kept as
   `push-to-talk.previous.log`.
+- **Model** lists the models whose files are in `models/` and marks the one
+  Caps Lock uses. Picking another applies from the next hold. The choice is
+  saved in `~/Library/Application Support/Push to Talk/settings.json`. Hover an
+  item to see how it produces live text.
 - **Quit** stops recording, unloads the model and exits.
 
 ## Behaviour details
@@ -123,8 +131,8 @@ These notes are not decisions yet.
 - **No lost first word**: the microphone starts on key down and the samples are
   buffered. If the press becomes a hold, that audio is the start of the recording.
   If it was a tap, the audio is thrown away.
-- **Model for the hotkey**: Parakeet when it is enabled, otherwise the first
-  enabled model. Parakeet transcribes the sentence in progress again every 0.5 s.
+- **Model for the hotkey**: the one picked in the Model menu. With nothing
+  saved, it is Parakeet, or the first installed model if Parakeet is missing. Parakeet transcribes the sentence in progress again every 0.5 s.
   Complete words from that guess are typed as you speak, and a word is corrected
   if a later guess changes it. Parakeet can't be told the language, so it
   sometimes hears Brazilian Portuguese as Spanish. Whisper was the only model to

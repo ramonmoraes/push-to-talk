@@ -4,6 +4,7 @@
 extern void goMenuBarOpenWindowClicked(void);
 extern void goMenuBarShowLogsClicked(void);
 extern void goMenuBarQuitClicked(void);
+extern void goMenuBarModelChosen(char *modelID);
 
 static const CGFloat pttMicrophonePointSize = 15;
 
@@ -11,6 +12,7 @@ static const CGFloat pttMicrophonePointSize = 15;
 - (void)openWindow:(id)sender;
 - (void)showLogs:(id)sender;
 - (void)quit:(id)sender;
+- (void)chooseModel:(NSMenuItem *)sender;
 @end
 
 @implementation PTTMenuTarget
@@ -23,6 +25,9 @@ static const CGFloat pttMicrophonePointSize = 15;
 - (void)quit:(id)sender {
     goMenuBarQuitClicked();
 }
+- (void)chooseModel:(NSMenuItem *)sender {
+    goMenuBarModelChosen((char *)[sender.representedObject UTF8String]);
+}
 @end
 
 static NSStatusItem *pttStatusItem;
@@ -31,6 +36,7 @@ static NSImage *pttTemplateMicrophone;
 static NSImage *pttRedMicrophone;
 static NSImage *pttTranscribingDots;
 static NSImageView *pttAnimatedIcon;
+static NSMenu *pttModelMenu;
 
 static NSImage *pttMicrophoneWithConfiguration(NSImageSymbolConfiguration *extra) {
     NSImage *symbol = [NSImage imageWithSystemSymbolName:@"mic.fill" accessibilityDescription:@"Push to Talk"];
@@ -57,6 +63,11 @@ static NSMenu *pttBuildMenu(void) {
     NSMenuItem *showLogs = [[NSMenuItem alloc] initWithTitle:@"Show Logs" action:@selector(showLogs:) keyEquivalent:@""];
     showLogs.target = pttMenuTarget;
     [menu addItem:showLogs];
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *model = [[NSMenuItem alloc] initWithTitle:@"Model" action:nil keyEquivalent:@""];
+    pttModelMenu = [[NSMenu alloc] initWithTitle:@"Model"];
+    model.submenu = pttModelMenu;
+    [menu addItem:model];
     [menu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"Quit Push to Talk" action:@selector(quit:) keyEquivalent:@"q"];
     quit.target = pttMenuTarget;
@@ -138,5 +149,25 @@ void pttShowIndicator(int indicator) {
 void pttBringAppToFront(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         [NSApp activateIgnoringOtherApps:YES];
+    });
+}
+
+void pttClearModelMenu(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [pttModelMenu removeAllItems];
+    });
+}
+
+void pttAddModelMenuItem(const char *modelID, const char *title, const char *detail, int chosen) {
+    NSString *identifier = [NSString stringWithUTF8String:modelID];
+    NSString *name = [NSString stringWithUTF8String:title];
+    NSString *explanation = [NSString stringWithUTF8String:detail];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSMenuItem *item = [[[NSMenuItem alloc] initWithTitle:name action:@selector(chooseModel:) keyEquivalent:@""] autorelease];
+        item.target = pttMenuTarget;
+        item.representedObject = identifier;
+        item.toolTip = explanation;
+        item.state = chosen ? NSControlStateValueOn : NSControlStateValueOff;
+        [pttModelMenu addItem:item];
     });
 }
