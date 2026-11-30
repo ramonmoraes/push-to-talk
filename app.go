@@ -306,7 +306,7 @@ func (a *App) startRecording(options RunOptions, typeLiveIntoFrontApp bool) (Sta
 				recording.typistIntoFrontApp.FinishWith(event.CommittedText)
 			}
 		case event.State == LiveListening && recording.typistIntoFrontApp != nil:
-			recording.typistIntoFrontApp.ShowWhileSpeaking(event.CommittedText)
+			recording.typistIntoFrontApp.ShowWhileSpeaking(joinWords(event.CommittedText, event.ProvisionalText))
 		}
 		a.publishLiveEvent(event)
 	}
@@ -449,9 +449,18 @@ func (a *App) discardWarmMicrophone() {
 	}
 }
 
+const preferredTalkKeyModel = "parakeet"
+
+func talkKeyModel() string {
+	if modelEnabled(preferredTalkKeyModel) {
+		return preferredTalkKeyModel
+	}
+	return enabledModelList[0].ID
+}
+
 func (a *App) startTalkKeyRecording() {
 	runtime.LogInfo(a.ctx, "talk key: held, recording")
-	started, err := a.startRecording(RunOptions{ModelIDs: []string{enabledModelList[0].ID}, Language: LangAutoEnglishOrPortuguese}, true)
+	started, err := a.startRecording(RunOptions{ModelIDs: []string{talkKeyModel()}, Language: LangAutoEnglishOrPortuguese}, true)
 	if err != nil {
 		runtime.LogInfof(a.ctx, "talk key: not recording: %v", err)
 		a.discardWarmMicrophone()

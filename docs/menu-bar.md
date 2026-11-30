@@ -120,8 +120,12 @@ These notes are not decisions yet.
 - **No lost first word**: the microphone starts on key down and the samples are
   buffered. If the press becomes a hold, that audio is the start of the recording.
   If it was a tap, the audio is thrown away.
-- **Model for the hotkey**: the first enabled model (Nemotron by default), with
-  automatic English/Portuguese detection.
+- **Model for the hotkey**: Parakeet when it is enabled, otherwise the first
+  enabled model. Parakeet transcribes the sentence in progress again every 0.5 s.
+  Complete words from that guess are typed as you speak, and a word is corrected
+  if a later guess changes it. Parakeet can't be told the language, so it
+  sometimes hears Brazilian Portuguese as Spanish. Whisper was the only model to
+  get a test recording right.
 - **The icon follows every recording**: it also turns red for recordings started
   from the window.
 - **Typing the text live**: while you hold Caps Lock, the transcript is typed
@@ -145,6 +149,6 @@ Known limits:
   reboot. To undo it by hand, run
   `hidutil property --set '{"UserKeyMapping":[]}'`.
 - Any other `hidutil` UserKeyMapping is replaced while the app runs.
-- Text appears about 1.7 s behind your voice. That is Nemotron's streaming delay.
+- Text appears about 0.5 to 1 s behind your voice, because Parakeet re-transcribes every 0.5 s.
 - If you click into another field while dictating, a correction can send
   Backspace into that field.
