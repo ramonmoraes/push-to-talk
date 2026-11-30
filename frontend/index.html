@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+  <title>Push to Talk</title>
+</head>
+<body>
+<main>
+  <section class="mic-area">
+    <button id="mic" class="mic" aria-label="Start recording">
+      <span class="ring" id="ring"></span>
+      <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="9" y="3" width="6" height="11" rx="3"/>
+        <path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/>
+      </svg>
+    </button>
+    <div id="status" class="status">Click or press Space to record</div>
+  </section>
+
+  <section class="controls" aria-label="Settings">
+    <div class="seg" id="models-toggle" aria-label="Models to run"></div>
+    <div class="seg" id="language" role="radiogroup" aria-label="Language">
+      <button data-value="auto" title="Detect the language. Whisper only accepts English or Portuguese; the others detect freely.">Auto (EN/PT)</button>
+      <button data-value="en">English</button>
+      <button data-value="pt">Português</button>
+    </div>
+    <button id="unload" class="plain">Unload models</button>
+  </section>
+
+  <section class="models" id="models"></section>
+
+  <section class="history" id="history" hidden>
+    <div class="history-head">
+      <h3>Runs</h3>
+      <button id="clear" class="plain small">Clear</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr id="runs-head"></tr>
+        </thead>
+        <tbody id="runs"></tbody>
+      </table>
+    </div>
+    <p class="note">Cell = time from pressing record to the first words on screen / time from stopping to the final text. <span class="cold-tag">cold</span> = the model had to load first (left out of averages). Run one model at a time for clean compute numbers.</p>
+  </section>
+
+  <footer id="proc" class="proc">Process: –</footer>
+</main>
+<script src="./src/main.ts" type="module"></script>
+</body>
+</html>
