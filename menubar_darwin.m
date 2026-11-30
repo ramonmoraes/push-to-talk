@@ -6,7 +6,6 @@ extern void goMenuBarShowLogsClicked(void);
 extern void goMenuBarQuitClicked(void);
 
 static const CGFloat pttMicrophonePointSize = 15;
-static const CGFloat pttTranscribingAlpha = 0.35;
 
 @interface PTTMenuTarget : NSObject
 - (void)openWindow:(id)sender;
@@ -30,6 +29,8 @@ static NSStatusItem *pttStatusItem;
 static PTTMenuTarget *pttMenuTarget;
 static NSImage *pttTemplateMicrophone;
 static NSImage *pttRedMicrophone;
+static NSImage *pttTranscribingDots;
+static NSImageView *pttAnimatedIcon;
 
 static NSImage *pttMicrophoneWithConfiguration(NSImageSymbolConfiguration *extra) {
     NSImage *symbol = [NSImage imageWithSystemSymbolName:@"mic.fill" accessibilityDescription:@"Push to Talk"];
@@ -43,6 +44,9 @@ static void pttBuildMicrophoneImages(void) {
     [pttTemplateMicrophone setTemplate:YES];
     pttRedMicrophone = pttMicrophoneWithConfiguration([NSImageSymbolConfiguration configurationWithPaletteColors:@[[NSColor systemRedColor]]]);
     [pttRedMicrophone setTemplate:NO];
+    NSImageSymbolConfiguration *size = [NSImageSymbolConfiguration configurationWithPointSize:pttMicrophonePointSize weight:NSFontWeightBold];
+    pttTranscribingDots = [[[NSImage imageWithSystemSymbolName:@"ellipsis" accessibilityDescription:@"Push to Talk: transcribing"] imageWithSymbolConfiguration:size] retain];
+    [pttTranscribingDots setTemplate:YES];
 }
 
 static NSMenu *pttBuildMenu(void) {
@@ -60,25 +64,55 @@ static NSMenu *pttBuildMenu(void) {
     return menu;
 }
 
+static NSSymbolEffectOptions *pttRepeatForever(void) {
+    if (@available(macOS 15.0, *)) {
+        return [NSSymbolEffectOptions optionsWithRepeatBehavior:[NSSymbolEffectOptionsRepeatBehavior behaviorContinuous]];
+    }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    return [NSSymbolEffectOptions optionsWithRepeating];
+#pragma clang diagnostic pop
+}
+
+static void pttInstallAnimatedIconInside(NSStatusBarButton *button) {
+    pttAnimatedIcon = [[NSImageView alloc] initWithFrame:button.bounds];
+    pttAnimatedIcon.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    pttAnimatedIcon.imageScaling = NSImageScaleNone;
+    pttAnimatedIcon.imageAlignment = NSImageAlignCenter;
+    [button addSubview:pttAnimatedIcon];
+}
+
+static void pttApplyAnimatedIndicator(int indicator) {
+    [pttAnimatedIcon removeAllSymbolEffects];
+    switch (indicator) {
+    case PTTIndicatorRecording:
+        pttAnimatedIcon.image = pttRedMicrophone;
+        [pttAnimatedIcon addSymbolEffect:[[NSSymbolPulseEffect effect] effectWithWholeSymbol] options:pttRepeatForever() animated:YES];
+        break;
+    case PTTIndicatorTranscribing:
+        pttAnimatedIcon.image = pttTranscribingDots;
+        [pttAnimatedIcon addSymbolEffect:[[[NSSymbolVariableColorEffect effect] effectWithIterative] effectWithNonReversing] options:pttRepeatForever() animated:YES];
+        break;
+    default:
+        pttAnimatedIcon.image = pttTemplateMicrophone;
+        break;
+    }
+}
+
 static void pttApplyIndicatorOnMainThread(int indicator) {
     NSStatusBarButton *button = pttStatusItem.button;
     switch (indicator) {
     case PTTIndicatorRecording:
-        button.image = pttRedMicrophone;
-        button.alphaValue = 1;
         button.toolTip = @"Push to Talk: recording";
         break;
     case PTTIndicatorTranscribing:
-        button.image = pttTemplateMicrophone;
-        button.alphaValue = pttTranscribingAlpha;
         button.toolTip = @"Push to Talk: transcribing";
         break;
     default:
-        button.image = pttTemplateMicrophone;
-        button.alphaValue = 1;
         button.toolTip = @"Push to Talk: hold Caps Lock to talk";
         break;
     }
+    pttApplyAnimatedIndicator(indicator);
 }
 
 void pttInstallMenuBarIcon(void) {
@@ -88,6 +122,7 @@ void pttInstallMenuBarIcon(void) {
         pttBuildMicrophoneImages();
         pttStatusItem = [[[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength] retain];
         pttStatusItem.menu = pttBuildMenu();
+        pttInstallAnimatedIconInside(pttStatusItem.button);
         pttApplyIndicatorOnMainThread(PTTIndicatorIdle);
     });
 }

@@ -1,7 +1,7 @@
 package main
 
 /*
-#cgo LDFLAGS: -framework Cocoa
+#cgo LDFLAGS: -framework Cocoa -framework Symbols
 #include "menubar_darwin.h"
 */
 import "C"

@@ -24,8 +24,8 @@ whether the microphone is recording right now.
 | State | When | Look |
 |---|---|---|
 | Idle | Nothing is happening. This is also the state while the model is unloaded. | Monochrome microphone. It is a macOS template image, so it follows a light or dark menu bar like the system icons do. |
-| Recording | From the moment Caps Lock has been held past the tap threshold until it is released. | The same microphone, painted **red**. This tells you the mic is live. |
-| Transcribing | From the release of Caps Lock until the text has been typed into the active app. | A separate look, such as a dimmed or animated microphone. The exact style is still open. |
+| Recording | From the moment Caps Lock has been held past the tap threshold until it is released. | The same microphone, painted **red**, pulsing gently. This tells you the mic is live. |
+| Transcribing | From the release of Caps Lock until the text has been typed into the active app. | Three dots that fill in one after another, like a "typing…" indicator. |
 
 Flow:
 
@@ -101,9 +101,12 @@ These notes are not decisions yet.
 ## How it is built
 
 - **Menu bar icon**: `menubar_darwin.m` adds an `NSStatusItem` through cgo, on the
-  main thread that Wails already runs. It uses the SF Symbol `mic.fill`. Idle is a
-  template image. Recording uses the same symbol in system red. Transcribing is
-  the template image at 35% opacity.
+  main thread that Wails already runs. The icon is drawn by an `NSImageView`
+  inside the status item's button, so it can play SF Symbol effects. Idle is
+  `mic.fill` as a template image. Recording is the same symbol in system red
+  with a continuous Pulse effect. Transcribing is `ellipsis` with an iterative
+  Variable Color effect. These effects need macOS 14, so that is now the minimum
+  macOS version.
 - **No Dock icon**: `LSUIElement` is set in both plists, and the activation
   policy is set to Accessory at startup, because Wails sets it to Regular on launch.
   The window starts hidden (`StartHidden`), and closing it only hides it
