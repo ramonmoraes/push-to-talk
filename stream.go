@@ -114,6 +114,22 @@ type liveRecording struct {
 	stopped   chan struct{}
 	stoppedAt time.Time
 	publish   func(LiveEvent)
+
+	pasteTranscriptIntoFrontApp bool
+	transcriptMu                sync.Mutex
+	transcript                  string
+}
+
+func (r *liveRecording) rememberTranscript(text string) {
+	r.transcriptMu.Lock()
+	r.transcript = text
+	r.transcriptMu.Unlock()
+}
+
+func (r *liveRecording) finalTranscript() string {
+	r.transcriptMu.Lock()
+	defer r.transcriptMu.Unlock()
+	return r.transcript
 }
 
 func (r *liveRecording) msSinceStopped() int64 {

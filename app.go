@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -263,6 +264,10 @@ func normalizedLanguage(choice string) string {
 }
 
 func (a *App) StartRecording(options RunOptions) (StartResult, error) {
+	return a.startRecording(options, false)
+}
+
+func (a *App) startRecording(options RunOptions, pasteTranscriptIntoFrontApp bool) (StartResult, error) {
 	if a.recorder == nil {
 		return StartResult{}, errNoMicrophone
 	}
@@ -290,7 +295,13 @@ func (a *App) StartRecording(options RunOptions) (StartResult, error) {
 		audio:     &recordingAudio{},
 		startedAt: time.Now(),
 		stopped:   make(chan struct{}),
-		publish:   a.publishLiveEvent,
+	}
+	recording.pasteTranscriptIntoFrontApp = pasteTranscriptIntoFrontApp
+	recording.publish = func(event LiveEvent) {
+		if event.State == LiveFinal {
+			recording.rememberTranscript(event.CommittedText)
+		}
+		a.publishLiveEvent(event)
 	}
 	a.recordingInProgress = recording
 	a.stopPumping = make(chan struct{})
@@ -331,6 +342,7 @@ func (a *App) loadInPriorityOrderAndStream(recording *liveRecording, ids []strin
 		higherPriorityLoaded = thisLoaded
 	}
 	workers.Wait()
+	a.pasteTranscriptIfAsked(recording)
 	showIndicator(IndicatorIdle)
 	runtime.EventsEmit(a.ctx, eventRunFinished, recording.number)
 }
@@ -432,7 +444,7 @@ func (a *App) discardWarmMicrophone() {
 
 func (a *App) startTalkKeyRecording() {
 	runtime.LogInfo(a.ctx, "talk key: held, recording")
-	started, err := a.StartRecording(RunOptions{ModelIDs: []string{enabledModelList[0].ID}, Language: LangAutoEnglishOrPortuguese})
+	started, err := a.startRecording(RunOptions{ModelIDs: []string{enabledModelList[0].ID}, Language: LangAutoEnglishOrPortuguese}, true)
 	if err != nil {
 		runtime.LogInfof(a.ctx, "talk key: not recording: %v", err)
 		a.discardWarmMicrophone()
@@ -454,4 +466,17 @@ func (a *App) stopTalkKeyRecording() {
 	}
 	stopped := a.StopRecording()
 	runtime.LogInfof(a.ctx, "talk key: released after %.1fs of audio, transcribing", stopped.AudioSeconds)
+}
+
+func (a *App) pasteTranscriptIfAsked(recording *liveRecording) {
+	if !recording.pasteTranscriptIntoFrontApp {
+		return
+	}
+	text := strings.TrimSpace(recording.finalTranscript())
+	if text == "" {
+		runtime.LogInfof(a.ctx, "run %d: nothing heard, nothing pasted", recording.number)
+		return
+	}
+	pasteIntoFrontApp(text)
+	runtime.LogInfof(a.ctx, "run %d: pasted %q into the front app", recording.number, text)
 }

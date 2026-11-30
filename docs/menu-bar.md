@@ -74,8 +74,6 @@ Quit Push to Talk
 
 ## Out of scope for this feature
 
-- Typing or pasting the text into the active app. That is a separate feature, but
-  the Transcribing state ends when it finishes.
 - Launch at login, choosing the model or language from the menu, and status text
   in the menu.
 - Icon states for loading and for errors or missing permissions.
@@ -126,6 +124,13 @@ These notes are not decisions yet.
   automatic English/Portuguese detection.
 - **The icon follows every recording**: it also turns red for recordings started
   from the window.
+- **Typing the text**: when a Caps Lock recording finishes, the transcript is
+  pasted into the front app (`typing_darwin.m`). The app saves every type on the
+  clipboard, puts the text there marked as concealed and transient so clipboard
+  managers skip it, and sends ⌘V. One second later it restores the old
+  clipboard, unless you copied something new in the meantime. Recordings started
+  from the window are not pasted. The icon stays in Transcribing until the paste
+  is sent.
 - **Permission**: the event tap needs **Accessibility**. The app asks for it once,
   then checks again every 2 s until it is granted.
 
@@ -135,5 +140,5 @@ Known limits:
   reboot. To undo it by hand, run
   `hidutil property --set '{"UserKeyMapping":[]}'`.
 - Any other `hidutil` UserKeyMapping is replaced while the app runs.
-- Until text can be typed into apps, Transcribing ends when the transcript is
-  ready.
+- ⌘V is sent as the key code for V on a US keyboard. On a Dvorak layout without
+  "QWERTY ⌘", it may paste nothing.
