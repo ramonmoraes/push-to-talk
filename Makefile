@@ -39,7 +39,7 @@ reset-permissions:
 quit-running-app:
 	@if pgrep -qx push-to-talk; then \
 		echo "Quitting the running Push to Talk so it gives Caps Lock back"; \
-		osascript -e 'quit app id "$(BUNDLE_ID)"' || pkill -x push-to-talk; \
+		osascript -e 'quit app id "$(BUNDLE_ID)"' >/dev/null 2>&1 || true; \
 		for attempt in $$(seq 1 25); do pgrep -qx push-to-talk || break; sleep 0.2; done; \
 		pkill -x push-to-talk || true; \
 	fi

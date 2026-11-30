@@ -472,6 +472,7 @@ func (a *App) pasteTranscriptIfAsked(recording *liveRecording) {
 	if !recording.pasteTranscriptIntoFrontApp {
 		return
 	}
+	a.saveRecordingForDiagnosis(recording)
 	text := strings.TrimSpace(recording.finalTranscript())
 	if text == "" {
 		runtime.LogInfof(a.ctx, "run %d: nothing heard, nothing pasted", recording.number)
@@ -479,4 +480,12 @@ func (a *App) pasteTranscriptIfAsked(recording *liveRecording) {
 	}
 	pasteIntoFrontApp(text)
 	runtime.LogInfof(a.ctx, "run %d: pasted %q into the front app", recording.number, text)
+}
+
+func (a *App) saveRecordingForDiagnosis(recording *liveRecording) {
+	audio := recording.audio.Slice(0, recording.audio.Len())
+	runtime.LogInfof(a.ctx, "run %d: loudness every 0.5s: %s", recording.number, loudnessEveryHalfSecond(audio))
+	if err := writeMono16kWav(lastRecordingPath(), audio); err != nil {
+		runtime.LogErrorf(a.ctx, "could not save %s: %v", lastRecordingPath(), err)
+	}
 }
