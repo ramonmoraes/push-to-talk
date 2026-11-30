@@ -3,86 +3,86 @@ package main
 import (
 	"sync"
 	"testing"
+	"time"
 )
 
+const longestWaitForTheTypist = 2 * time.Second
+
 type fakeTextField struct {
-	mu   sync.Mutex
-	text []rune
+	mu         sync.Mutex
+	text       string
+	keystrokes int
 }
 
 func (f *fakeTextField) typeText(text string) {
 	f.mu.Lock()
-	f.text = append(f.text, []rune(text)...)
-	f.mu.Unlock()
-}
-
-func (f *fakeTextField) pressBackspace(times int) {
-	f.mu.Lock()
-	f.text = f.text[:max(0, len(f.text)-times)]
+	f.text += text
+	f.keystrokes++
 	f.mu.Unlock()
 }
 
 func (f *fakeTextField) contents() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return string(f.text)
+	return f.text
 }
 
-func TestWordsAreTypedWhileSpeakingAndTheLastWordWaitsUntilItIsComplete(t *testing.T) {
+func TestFinishedPhrasesAreTypedAsTheyArriveAndTheRestOnRelease(t *testing.T) {
 	field := &fakeTextField{}
-	typist := startLiveTypist(field)
-	typist.ShowWhileSpeaking("list the fi")
-	typist.FinishWith("list the files")
-	typist.WaitUntilEverythingIsTyped()
-	if got := field.contents(); got != "list the files" {
+	typist := startAppendOnlyTypist(field)
+	typist.TypeFinishedPhrases("Oi, tudo bem?")
+	typist.TypeFinishedPhrases("Oi, tudo bem? Hoje eu vou testar.")
+	typist.FinishWith("Oi, tudo bem? Hoje eu vou testar. Até logo.")
+	if changed := typist.WaitUntilEverythingIsTyped(); changed {
+		t.Fatal("reported a change that did not happen")
+	}
+	if got := field.contents(); got != "Oi, tudo bem? Hoje eu vou testar. Até logo." {
 		t.Fatalf("typed %q", got)
 	}
 }
 
-func TestOnlyCompleteWordsAreShownWhileSpeaking(t *testing.T) {
-	cases := map[string]string{
-		"":              "",
-		"hel":           "",
-		"hello wor":     "hello ",
-		"hello world, ": "hello world, ",
-	}
-	for textSoFar, want := range cases {
-		if got := onlyCompleteWords(textSoFar); got != want {
-			t.Errorf("onlyCompleteWords(%q) = %q, want %q", textSoFar, got, want)
-		}
-	}
-}
-
-func TestWhenTheModelRewritesEarlierTextOnlyTheChangedTailIsRetyped(t *testing.T) {
+func TestTypedTextIsNeverErasedEvenIfTheModelChangesItsMind(t *testing.T) {
 	field := &fakeTextField{}
-	typist := startLiveTypist(field)
-	typist.ShowWhileSpeaking("Hola que ")
-	typist.FinishWith("Olá, que tal")
-	typist.WaitUntilEverythingIsTyped()
-	if got := field.contents(); got != "Olá, que tal" {
-		t.Fatalf("typed %q", got)
+	typist := startAppendOnlyTypist(field)
+	typist.TypeFinishedPhrases("Hola que tal.")
+	waitUntilTyped(t, field, "Hola que tal.")
+	typist.FinishWith("Olá, que tal.")
+	if changed := typist.WaitUntilEverythingIsTyped(); !changed {
+		t.Fatal("did not report that the text changed after typing it")
 	}
-}
-
-func TestAccentsAndPortugueseCharactersAreTypedIntact(t *testing.T) {
-	field := &fakeTextField{}
-	typist := startLiveTypist(field)
-	typist.ShowWhileSpeaking("ação não ")
-	typist.ShowWhileSpeaking("ação não é ")
-	typist.FinishWith("ação não é possível")
-	typist.WaitUntilEverythingIsTyped()
-	if got := field.contents(); got != "ação não é possível" {
+	if got := field.contents(); got != "Hola que tal." {
 		t.Fatalf("typed %q", got)
 	}
 }
 
 func TestNothingIsTypedAfterTheFinalText(t *testing.T) {
 	field := &fakeTextField{}
-	typist := startLiveTypist(field)
+	typist := startAppendOnlyTypist(field)
 	typist.FinishWith("done")
 	typist.WaitUntilEverythingIsTyped()
-	typist.ShowWhileSpeaking("done and more ")
+	typist.TypeFinishedPhrases("done and more")
 	if got := field.contents(); got != "done" {
 		t.Fatalf("typed %q", got)
+	}
+}
+
+func TestAnEmptyDictationTypesNothing(t *testing.T) {
+	field := &fakeTextField{}
+	typist := startAppendOnlyTypist(field)
+	typist.FinishWith("")
+	typist.WaitUntilEverythingIsTyped()
+	if field.keystrokes != 0 {
+		t.Fatalf("sent %d keystrokes", field.keystrokes)
+	}
+}
+
+func waitUntilTyped(t *testing.T, field *fakeTextField, want string) {
+	t.Helper()
+	deadline := time.Now().Add(longestWaitForTheTypist)
+	for field.contents() != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("typed %q, want %q", field.contents(), want)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }

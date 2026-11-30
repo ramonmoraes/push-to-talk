@@ -115,7 +115,7 @@ type liveRecording struct {
 	stoppedAt time.Time
 	publish   func(LiveEvent)
 
-	typistIntoFrontApp *liveTypist
+	typistIntoFrontApp *appendOnlyTypist
 	transcriptMu       sync.Mutex
 	transcript         string
 }

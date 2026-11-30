@@ -7,44 +7,41 @@ import (
 
 type keyboard interface {
 	typeText(text string)
-	pressBackspace(times int)
 }
 
-type liveTypist struct {
+type appendOnlyTypist struct {
 	keyboard keyboard
 
-	mu       sync.Mutex
-	target   string
-	finished bool
-	wake     chan struct{}
-	done     chan struct{}
+	mu                       sync.Mutex
+	target                   string
+	finished                 bool
+	textChangedAfterTypingIt bool
+	wake                     chan struct{}
+	done                     chan struct{}
 }
 
-func startLiveTypist(keyboard keyboard) *liveTypist {
-	typist := &liveTypist{keyboard: keyboard, wake: make(chan struct{}, 1), done: make(chan struct{})}
-	go typist.keepTypedTextMatchingTheTarget()
+func startAppendOnlyTypist(keyboard keyboard) *appendOnlyTypist {
+	typist := &appendOnlyTypist{keyboard: keyboard, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	go typist.typeWhateverExtendsWhatIsAlreadyTyped()
 	return typist
 }
 
-func onlyCompleteWords(textSoFar string) string {
-	lastSpace := strings.LastIndex(textSoFar, " ")
-	if lastSpace < 0 {
-		return ""
-	}
-	return textSoFar[:lastSpace+1]
+func (t *appendOnlyTypist) TypeFinishedPhrases(finishedPhrases string) {
+	t.setTarget(finishedPhrases, false)
 }
 
-func (t *liveTypist) ShowWhileSpeaking(textSoFar string) {
-	t.setTarget(onlyCompleteWords(textSoFar), false)
-}
-
-func (t *liveTypist) FinishWith(finalText string) {
+func (t *appendOnlyTypist) FinishWith(finalText string) {
 	t.setTarget(finalText, true)
 }
 
-func (t *liveTypist) WaitUntilEverythingIsTyped() { <-t.done }
+func (t *appendOnlyTypist) WaitUntilEverythingIsTyped() (textChangedAfterTypingIt bool) {
+	<-t.done
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.textChangedAfterTypingIt
+}
 
-func (t *liveTypist) setTarget(text string, finished bool) {
+func (t *appendOnlyTypist) setTarget(text string, finished bool) {
 	t.mu.Lock()
 	if t.finished {
 		t.mu.Unlock()
@@ -58,33 +55,27 @@ func (t *liveTypist) setTarget(text string, finished bool) {
 	}
 }
 
-func (t *liveTypist) keepTypedTextMatchingTheTarget() {
+func (t *appendOnlyTypist) typeWhateverExtendsWhatIsAlreadyTyped() {
 	defer close(t.done)
-	var typed []rune
+	typed := ""
 	for range t.wake {
 		t.mu.Lock()
-		target, finished := []rune(t.target), t.finished
+		target, finished := t.target, t.finished
 		t.mu.Unlock()
 
-		keep := lengthOfCommonPrefix(typed, target)
-		if wrongTail := len(typed) - keep; wrongTail > 0 {
-			t.keyboard.pressBackspace(wrongTail)
+		if strings.HasPrefix(target, typed) {
+			if newPart := target[len(typed):]; newPart != "" {
+				t.keyboard.typeText(newPart)
+				typed = target
+			}
+		} else {
+			t.mu.Lock()
+			t.textChangedAfterTypingIt = true
+			t.mu.Unlock()
 		}
-		if keep < len(target) {
-			t.keyboard.typeText(string(target[keep:]))
-		}
-		typed = target
 
 		if finished {
 			return
 		}
 	}
-}
-
-func lengthOfCommonPrefix(a, b []rune) int {
-	n := 0
-	for n < len(a) && n < len(b) && a[n] == b[n] {
-		n++
-	}
-	return n
 }

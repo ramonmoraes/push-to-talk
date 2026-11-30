@@ -296,17 +296,21 @@ func (a *App) startRecording(options RunOptions, typeLiveIntoFrontApp bool) (Sta
 		stopped:   make(chan struct{}),
 	}
 	if typeLiveIntoFrontApp {
-		recording.typistIntoFrontApp = startLiveTypist(keystrokesIntoFrontApp{})
+		recording.typistIntoFrontApp = startAppendOnlyTypist(keystrokesIntoFrontApp{})
+		showOverlay("", "")
 	}
 	recording.publish = func(event LiveEvent) {
+		typist := recording.typistIntoFrontApp
 		switch {
 		case event.State == LiveFinal:
 			recording.rememberTranscript(event.CommittedText)
-			if recording.typistIntoFrontApp != nil {
-				recording.typistIntoFrontApp.FinishWith(event.CommittedText)
+			if typist != nil {
+				showOverlay(lastPartThatFitsTheOverlay(event.CommittedText, ""))
+				typist.FinishWith(event.CommittedText)
 			}
-		case event.State == LiveListening && recording.typistIntoFrontApp != nil:
-			recording.typistIntoFrontApp.ShowWhileSpeaking(joinWords(event.CommittedText, event.ProvisionalText))
+		case event.State == LiveListening && typist != nil:
+			showOverlay(lastPartThatFitsTheOverlay(event.CommittedText, event.ProvisionalText))
+			typist.TypeFinishedPhrases(event.CommittedText)
 		}
 		a.publishLiveEvent(event)
 	}
@@ -490,9 +494,13 @@ func (a *App) finishTypingIfLive(recording *liveRecording) {
 		return
 	}
 	typist.FinishWith(recording.finalTranscript())
-	typist.WaitUntilEverythingIsTyped()
+	textChangedAfterTypingIt := typist.WaitUntilEverythingIsTyped()
+	hideOverlay()
 	a.saveRecordingForDiagnosis(recording)
 	runtime.LogInfof(a.ctx, "run %d: typed %q into the front app", recording.number, recording.finalTranscript())
+	if textChangedAfterTypingIt {
+		runtime.LogInfof(a.ctx, "run %d: the model changed text that was already typed; the typed version was kept", recording.number)
+	}
 }
 
 func (a *App) saveRecordingForDiagnosis(recording *liveRecording) {

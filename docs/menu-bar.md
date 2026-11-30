@@ -128,16 +128,22 @@ These notes are not decisions yet.
   get a test recording right.
 - **The icon follows every recording**: it also turns red for recordings started
   from the window.
-- **Typing the text live**: while you hold Caps Lock, the transcript is typed
-  into the front app as real keystrokes (`typing_darwin.m`, using
-  `CGEventKeyboardSetUnicodeString`). This works with any keyboard layout and
-  with accents, and it does not touch the clipboard. `livetyping.go` types only
-  complete words while you speak, because the model may still change the last
-  word. When you release, the rest is typed. If the model rewrites earlier text,
-  for example when Auto switches between English and Portuguese, only the
-  changed tail is erased with Backspace and typed again. Recordings started from
-  the window are not typed. The icon stays in Transcribing until the last word
-  is typed.
+- **Live overlay, finished phrases typed**: this follows Claude Code's voice
+  mode (dimmed interim text, committed only at an endpoint) and Codex's realtime
+  transcript (deltas in its own UI). Neither types guesses into another app.
+  - While you hold Caps Lock, a small panel at the bottom centre of the focused
+    screen (`overlay_darwin.m`) shows the finished phrases, then the current
+    guess, dimmed. It is a non-activating panel that ignores the mouse, so it
+    never takes focus from the app you are dictating into.
+  - The app you are in only receives **finished phrases**. A phrase is finished
+    when you pause for about 0.5 s. The phrase is typed once, as Unicode
+    keystrokes (`typing_darwin.m`), and is never erased or edited
+    (`livetyping.go`). When you release, the rest is typed and the overlay
+    closes.
+  - If the model later changes text that was already typed, the typed version
+    stays and the log says so.
+  - Recordings started from the window are not typed. The icon stays in
+    Transcribing until the last phrase is typed.
 - **Debugging**: each Caps Lock recording is saved as `last-recording.wav` next
   to the log, and the log shows its loudness every half second.
 - **Permission**: the event tap needs **Accessibility**. The app asks for it once,
@@ -149,6 +155,7 @@ Known limits:
   reboot. To undo it by hand, run
   `hidutil property --set '{"UserKeyMapping":[]}'`.
 - Any other `hidutil` UserKeyMapping is replaced while the app runs.
-- Text appears about 0.5 to 1 s behind your voice, because Parakeet re-transcribes every 0.5 s.
-- If you click into another field while dictating, a correction can send
-  Backspace into that field.
+- The overlay updates about 0.5 to 1 s behind your voice, because Parakeet re-transcribes every 0.5 s.
+- A phrase reaches your app only after you pause or release. If you speak
+  without pausing, everything is typed at release, while the overlay still shows
+  it live.

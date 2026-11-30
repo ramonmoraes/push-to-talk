@@ -42,9 +42,3 @@ void pttTypeText(const char *utf8Text) {
         position = NSMaxRange(chunk);
     }
 }
-
-void pttPressBackspace(int times) {
-    for (int i = 0; i < times; i++) {
-        pttPostKeyDownAndUp(kVK_Delete, nil);
-    }
-}

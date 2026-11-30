@@ -16,5 +16,3 @@ func (keystrokesIntoFrontApp) typeText(text string) {
 	defer C.free(unsafe.Pointer(cText))
 	C.pttTypeText(cText)
 }
-
-func (keystrokesIntoFrontApp) pressBackspace(times int) { C.pttPressBackspace(C.int(times)) }
