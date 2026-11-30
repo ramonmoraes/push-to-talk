@@ -124,6 +124,9 @@ func locateModelsDir() string {
 	if dir, found := modelsDirAboveExecutable(); found {
 		return dir
 	}
+	if dir, found := modelsDirInApplicationSupport(); found {
+		return dir
+	}
 	return "models"
 }
 
@@ -149,6 +152,16 @@ func modelsDirAboveExecutable() (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func modelsDirInApplicationSupport() (string, bool) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", false
+	}
+	dir := filepath.Join(home, "Library", "Application Support", "Push to Talk", "models")
+	_, err = os.Stat(filepath.Join(dir, modelThatMarksTheModelsDir))
+	return dir, err == nil
 }
 
 func idleTimeBeforeUnload() time.Duration {
