@@ -16,7 +16,7 @@ whether the microphone is recording right now.
 | Window | The current benchmark window still exists. It opens only from the menu. Closing it hides it, and the app keeps running in the menu bar. |
 | Talk key | Hold **Caps Lock** to record. Release it to stop. |
 | Caps Lock itself | Suppressed while it is used to talk. Holding it never turns caps on. A quick tap (under about 200 ms) still toggles caps as normal. |
-| Icon states | Three: **Idle**, **Recording** (red) and **Transcribing**. See below. |
+| Icon states | Three: **Idle**, **Recording** (rainbow border) and **Transcribing** (running border). See below. |
 | Menu | **Open Window**, **Show Logs** and **Quit**. |
 
 ## Icon states
@@ -24,13 +24,13 @@ whether the microphone is recording right now.
 | State | When | Look |
 |---|---|---|
 | Idle | Nothing is happening. This is also the state while the model is unloaded. | Monochrome microphone. It is a macOS template image, so it follows a light or dark menu bar like the system icons do. |
-| Recording | From the moment Caps Lock has been held past the tap threshold until it is released. | The same microphone, painted **red**, pulsing gently. This tells you the mic is live. |
+| Recording | From the moment Caps Lock has been held past the tap threshold until it is released. | A smaller microphone inside a rounded **rainbow border** whose colours keep flowing around it. This tells you the mic is live. |
 | Transcribing | From the release of Caps Lock until the text has been typed into the active app. | A smaller microphone inside a rounded border, with a bright segment running clockwise around it like a progress tracer. |
 
 Flow:
 
 ```
-Idle ──hold Caps Lock──▶ Recording (red) ──release──▶ Transcribing ──text typed──▶ Idle
+Idle ──hold Caps Lock──▶ Recording (rainbow) ──release──▶ Transcribing ──text typed──▶ Idle
   ▲                                                                              │
   └──────────────────────── quick tap: toggles caps, no recording ───────────────┘
 ```
@@ -38,7 +38,7 @@ Idle ──hold Caps Lock──▶ Recording (red) ──release──▶ Transc
 Notes:
 
 - Loading the model on demand happens during Recording. Audio is buffered while
-  the model loads, so the icon is red as soon as you hold the key. No separate
+  the model loads, so the rainbow border appears as soon as you hold the key. No separate
   "loading" state is shown.
 - Missing permissions (microphone, Input Monitoring or Accessibility) have no
   icon state of their own for now.
@@ -74,7 +74,7 @@ Quit Push to Talk
 - The tap threshold of about 200 ms decides between a tap and a hold. A tap
   behaves like a normal Caps Lock press. A hold starts recording and the caps
   state does not change.
-- The icon must turn red at the start of a hold. Any delay makes the indicator
+- The rainbow border must appear at the start of a hold. Any delay makes the indicator
   untrustworthy.
 - If transcription fails, the icon returns to Idle. Error feedback is out of
   scope for this feature.
@@ -110,14 +110,16 @@ These notes are not decisions yet.
 
 - **Menu bar icon**: `menubar_darwin.m` adds an `NSStatusItem` through cgo, on the
   main thread that Wails already runs. The icon is drawn by an `NSImageView`
-  inside the status item's button, so it can play SF Symbol effects. Idle is
-  `mic.fill` as a template image. Recording is the same symbol in system red
-  with a continuous Pulse effect. Transcribing is a 12 pt `mic.fill` inside
-  a rounded border drawn with `CAShapeLayer`: a faint track, and a dash covering
-  30% of the border that laps clockwise every 1.1 s (an animated
-  `lineDashPhase`). Its colour follows the menu bar's light or dark appearance.
-  With Reduce Motion on, only the still track is shown. These effects need macOS 14, so that is now the minimum
-  macOS version.
+  inside the status item's button, with a layer-backed view on top for the animated border. Idle is
+  `mic.fill` as a template image. Recording and Transcribing show a 12 pt
+  `mic.fill` inside a rounded border drawn with Core Animation:
+  - Recording: a conic rainbow gradient masked to the border, turning once
+    every 2 s.
+  - Transcribing: a faint track in the menu bar's text colour, and a dash
+    covering 30% of the border that laps clockwise every 1.1 s (an animated
+    `lineDashPhase`).
+  With Reduce Motion on, nothing moves: the rainbow stays still, and only the
+  track is shown.
 - **No Dock icon**: `LSUIElement` is set in both plists, and the activation
   policy is set to Accessory at startup, because Wails sets it to Regular on launch.
   The window starts hidden (`StartHidden`), and closing it only hides it
@@ -140,7 +142,7 @@ These notes are not decisions yet.
   if a later guess changes it. Parakeet can't be told the language, so it
   sometimes hears Brazilian Portuguese as Spanish. Whisper was the only model to
   get a test recording right.
-- **The icon follows every recording**: it also turns red for recordings started
+- **The icon follows every recording**: it also shows the rainbow border for recordings started
   from the window.
 - **Live overlay, finished phrases typed**: this follows Claude Code's voice
   mode (dimmed interim text, committed only at an endpoint) and Codex's realtime

@@ -9,12 +9,14 @@ extern void goMenuBarModelChosen(char *modelID);
 
 static const CGFloat pttMicrophonePointSize = 15;
 static const CGFloat pttMicrophonePointSizeInsideBorder = 12;
-static const CGFloat pttProgressBorderInset = 2;
-static const CGFloat pttProgressBorderCornerRadius = 5;
+static const CGFloat pttBorderInset = 2;
+static const CGFloat pttBorderCornerRadius = 5;
 static const CGFloat pttProgressBorderLineWidth = 1.5;
+static const CGFloat pttRainbowBorderLineWidth = 2;
 static const CGFloat pttProgressTrackOpacity = 0.25;
 static const CGFloat pttProgressRunnerShareOfBorder = 0.3;
 static const CFTimeInterval pttProgressSecondsPerLap = 1.1;
+static const CFTimeInterval pttRainbowSecondsPerTurn = 2;
 
 @interface PTTMenuTarget : NSObject
 - (void)openWindow:(id)sender;
@@ -41,29 +43,21 @@ static const CFTimeInterval pttProgressSecondsPerLap = 1.1;
 static NSStatusItem *pttStatusItem;
 static PTTMenuTarget *pttMenuTarget;
 static NSImage *pttTemplateMicrophone;
-static NSImage *pttRedMicrophone;
 static NSImage *pttSmallMicrophoneInsideBorder;
-static NSView *pttProgressBorder;
-static CAShapeLayer *pttProgressTrack;
-static CAShapeLayer *pttProgressRunner;
-static NSImageView *pttAnimatedIcon;
+static NSView *pttBorder;
+static NSImageView *pttIcon;
 static NSMenu *pttModelMenu;
 
-static NSImage *pttMicrophoneWithConfiguration(NSImageSymbolConfiguration *extra) {
+static NSImage *pttTemplateMicrophoneOfSize(CGFloat pointSize) {
     NSImage *symbol = [NSImage imageWithSystemSymbolName:@"mic.fill" accessibilityDescription:@"Push to Talk"];
-    NSImageSymbolConfiguration *size = [NSImageSymbolConfiguration configurationWithPointSize:pttMicrophonePointSize weight:NSFontWeightRegular];
-    NSImageSymbolConfiguration *configuration = extra ? [size configurationByApplyingConfiguration:extra] : size;
-    return [[symbol imageWithSymbolConfiguration:configuration] retain];
+    NSImage *sized = [[symbol imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:pointSize weight:NSFontWeightRegular]] retain];
+    [sized setTemplate:YES];
+    return sized;
 }
 
 static void pttBuildMicrophoneImages(void) {
-    pttTemplateMicrophone = pttMicrophoneWithConfiguration(nil);
-    [pttTemplateMicrophone setTemplate:YES];
-    pttRedMicrophone = pttMicrophoneWithConfiguration([NSImageSymbolConfiguration configurationWithPaletteColors:@[[NSColor systemRedColor]]]);
-    [pttRedMicrophone setTemplate:NO];
-    NSImage *symbol = [NSImage imageWithSystemSymbolName:@"mic.fill" accessibilityDescription:@"Push to Talk: transcribing"];
-    pttSmallMicrophoneInsideBorder = [[symbol imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:pttMicrophonePointSizeInsideBorder weight:NSFontWeightRegular]] retain];
-    [pttSmallMicrophoneInsideBorder setTemplate:YES];
+    pttTemplateMicrophone = pttTemplateMicrophoneOfSize(pttMicrophonePointSize);
+    pttSmallMicrophoneInsideBorder = pttTemplateMicrophoneOfSize(pttMicrophonePointSizeInsideBorder);
 }
 
 static NSMenu *pttBuildMenu(void) {
@@ -86,100 +80,122 @@ static NSMenu *pttBuildMenu(void) {
     return menu;
 }
 
-static NSSymbolEffectOptions *pttRepeatForever(void) {
-    if (@available(macOS 15.0, *)) {
-        return [NSSymbolEffectOptions optionsWithRepeatBehavior:[NSSymbolEffectOptionsRepeatBehavior behaviorContinuous]];
-    }
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    return [NSSymbolEffectOptions optionsWithRepeating];
-#pragma clang diagnostic pop
+static void pttInstallIconInside(NSStatusBarButton *button) {
+    pttIcon = [[NSImageView alloc] initWithFrame:button.bounds];
+    pttIcon.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    pttIcon.imageScaling = NSImageScaleNone;
+    pttIcon.imageAlignment = NSImageAlignCenter;
+    [button addSubview:pttIcon];
 }
 
-static void pttInstallAnimatedIconInside(NSStatusBarButton *button) {
-    pttAnimatedIcon = [[NSImageView alloc] initWithFrame:button.bounds];
-    pttAnimatedIcon.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    pttAnimatedIcon.imageScaling = NSImageScaleNone;
-    pttAnimatedIcon.imageAlignment = NSImageAlignCenter;
-    [button addSubview:pttAnimatedIcon];
+static void pttInstallBorderInside(NSStatusBarButton *button) {
+    pttBorder = [[NSView alloc] initWithFrame:button.bounds];
+    pttBorder.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    pttBorder.wantsLayer = YES;
+    pttBorder.hidden = YES;
+    [button addSubview:pttBorder];
 }
 
-static CAShapeLayer *pttBorderLayer(CGPathRef path, CGFloat opacity) {
+static CAShapeLayer *pttStrokeAlong(CGPathRef path, CGFloat lineWidth, CGColorRef color, CGFloat opacity) {
     CAShapeLayer *layer = [CAShapeLayer layer];
     layer.path = path;
     layer.fillColor = nil;
-    layer.lineWidth = pttProgressBorderLineWidth;
+    layer.strokeColor = color;
+    layer.lineWidth = lineWidth;
     layer.lineCap = kCALineCapRound;
     layer.opacity = opacity;
     return layer;
 }
 
-static void pttInstallProgressBorderInside(NSStatusBarButton *button) {
-    pttProgressBorder = [[NSView alloc] initWithFrame:button.bounds];
-    pttProgressBorder.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    pttProgressBorder.wantsLayer = YES;
-    pttProgressBorder.hidden = YES;
-    [button addSubview:pttProgressBorder];
+static CGColorRef pttCopyMenuBarTextColor(void) {
+    __block CGColorRef color = NULL;
+    [pttBorder.effectiveAppearance performAsCurrentDrawingAppearance:^{
+        color = CGColorRetain([NSColor labelColor].CGColor);
+    }];
+    return color;
 }
 
-static void pttLayOutProgressBorderInCurrentAppearance(void) {
-    [pttProgressTrack removeFromSuperlayer];
-    [pttProgressRunner removeFromSuperlayer];
-    NSRect box = NSInsetRect(pttProgressBorder.bounds, pttProgressBorderInset, pttProgressBorderInset);
-    CGPathRef path = CGPathCreateWithRoundedRect(NSRectToCGRect(box), pttProgressBorderCornerRadius, pttProgressBorderCornerRadius, NULL);
-    CGFloat lengthOfTheWholeBorder = 2 * (box.size.width + box.size.height) - (8 - 2 * M_PI) * pttProgressBorderCornerRadius;
-    pttProgressTrack = pttBorderLayer(path, pttProgressTrackOpacity);
-    pttProgressRunner = pttBorderLayer(path, 1);
-    CGPathRelease(path);
+static BOOL pttUserAskedForLessMotion(void) {
+    return [NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceMotion;
+}
 
-    __block CGColorRef labelColor = NULL;
-    [pttProgressBorder.effectiveAppearance performAsCurrentDrawingAppearance:^{
-        labelColor = CGColorRetain([NSColor labelColor].CGColor);
-    }];
-    pttProgressTrack.strokeColor = labelColor;
-    pttProgressRunner.strokeColor = labelColor;
-    CGColorRelease(labelColor);
+static void pttRepeatForever(CALayer *layer, NSString *keyPath, id from, id to, CFTimeInterval seconds) {
+    CABasicAnimation *animation = [CABasicAnimation animationWithKeyPath:keyPath];
+    animation.fromValue = from;
+    animation.toValue = to;
+    animation.duration = seconds;
+    animation.repeatCount = HUGE_VALF;
+    [layer addAnimation:animation forKey:keyPath];
+}
 
+static NSArray *pttRainbowColors(void) {
+    NSArray<NSColor *> *colors = @[[NSColor systemPinkColor], [NSColor systemOrangeColor], [NSColor systemYellowColor], [NSColor systemGreenColor], [NSColor systemTealColor], [NSColor systemBlueColor], [NSColor systemPurpleColor], [NSColor systemPinkColor]];
+    NSMutableArray *cgColors = [NSMutableArray array];
+    for (NSColor *color in colors) {
+        [cgColors addObject:(id)color.CGColor];
+    }
+    return cgColors;
+}
+
+static void pttAddRainbowFlowingAround(CGPathRef path) {
+    NSRect bounds = pttBorder.bounds;
+    CALayer *ring = [CALayer layer];
+    ring.frame = bounds;
+    ring.mask = pttStrokeAlong(path, pttRainbowBorderLineWidth, [NSColor blackColor].CGColor, 1);
+
+    CGFloat sideThatStillCoversTheIconWhenTurned = hypot(bounds.size.width, bounds.size.height);
+    CAGradientLayer *rainbow = [CAGradientLayer layer];
+    rainbow.type = kCAGradientLayerConic;
+    rainbow.colors = pttRainbowColors();
+    rainbow.startPoint = CGPointMake(0.5, 0.5);
+    rainbow.endPoint = CGPointMake(0.5, 0);
+    rainbow.bounds = CGRectMake(0, 0, sideThatStillCoversTheIconWhenTurned, sideThatStillCoversTheIconWhenTurned);
+    rainbow.position = CGPointMake(NSMidX(bounds), NSMidY(bounds));
+    [ring addSublayer:rainbow];
+    [pttBorder.layer addSublayer:ring];
+
+    if (!pttUserAskedForLessMotion()) {
+        pttRepeatForever(rainbow, @"transform.rotation.z", @0, @(-2 * M_PI), pttRainbowSecondsPerTurn);
+    }
+}
+
+static void pttAddRunnerLappingAround(CGPathRef path, CGFloat lengthOfTheWholeBorder) {
+    CGColorRef color = pttCopyMenuBarTextColor();
+    CAShapeLayer *track = pttStrokeAlong(path, pttProgressBorderLineWidth, color, pttProgressTrackOpacity);
+    CAShapeLayer *runner = pttStrokeAlong(path, pttProgressBorderLineWidth, color, 1);
+    CGColorRelease(color);
     CGFloat runnerLength = lengthOfTheWholeBorder * pttProgressRunnerShareOfBorder;
-    pttProgressRunner.lineDashPattern = @[@(runnerLength), @(lengthOfTheWholeBorder - runnerLength)];
-    [pttProgressBorder.layer addSublayer:pttProgressTrack];
-    [pttProgressBorder.layer addSublayer:pttProgressRunner];
-
-    BOOL userAskedForLessMotion = [NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceMotion;
-    if (userAskedForLessMotion) {
-        pttProgressRunner.hidden = YES;
+    runner.lineDashPattern = @[@(runnerLength), @(lengthOfTheWholeBorder - runnerLength)];
+    [pttBorder.layer addSublayer:track];
+    if (pttUserAskedForLessMotion()) {
         return;
     }
-    CABasicAnimation *lap = [CABasicAnimation animationWithKeyPath:@"lineDashPhase"];
-    lap.fromValue = @0;
-    lap.toValue = @(lengthOfTheWholeBorder);
-    lap.duration = pttProgressSecondsPerLap;
-    lap.repeatCount = HUGE_VALF;
-    [pttProgressRunner addAnimation:lap forKey:@"lap"];
+    [pttBorder.layer addSublayer:runner];
+    pttRepeatForever(runner, @"lineDashPhase", @0, @(lengthOfTheWholeBorder), pttProgressSecondsPerLap);
 }
 
-static void pttShowProgressBorder(BOOL visible) {
-    if (visible) {
-        pttLayOutProgressBorderInCurrentAppearance();
+static void pttShowBorderFor(int indicator) {
+    pttBorder.layer.sublayers = nil;
+    BOOL busy = indicator == PTTIndicatorRecording || indicator == PTTIndicatorTranscribing;
+    pttBorder.hidden = !busy;
+    if (!busy) {
+        return;
     }
-    pttProgressBorder.hidden = !visible;
+    NSRect box = NSInsetRect(pttBorder.bounds, pttBorderInset, pttBorderInset);
+    CGPathRef path = CGPathCreateWithRoundedRect(NSRectToCGRect(box), pttBorderCornerRadius, pttBorderCornerRadius, NULL);
+    CGFloat lengthOfTheWholeBorder = 2 * (box.size.width + box.size.height) - (8 - 2 * M_PI) * pttBorderCornerRadius;
+    if (indicator == PTTIndicatorRecording) {
+        pttAddRainbowFlowingAround(path);
+    } else {
+        pttAddRunnerLappingAround(path, lengthOfTheWholeBorder);
+    }
+    CGPathRelease(path);
 }
 
 static void pttApplyAnimatedIndicator(int indicator) {
-    [pttAnimatedIcon removeAllSymbolEffects];
-    pttShowProgressBorder(indicator == PTTIndicatorTranscribing);
-    switch (indicator) {
-    case PTTIndicatorRecording:
-        pttAnimatedIcon.image = pttRedMicrophone;
-        [pttAnimatedIcon addSymbolEffect:[[NSSymbolPulseEffect effect] effectWithWholeSymbol] options:pttRepeatForever() animated:YES];
-        break;
-    case PTTIndicatorTranscribing:
-        pttAnimatedIcon.image = pttSmallMicrophoneInsideBorder;
-        break;
-    default:
-        pttAnimatedIcon.image = pttTemplateMicrophone;
-        break;
-    }
+    BOOL busy = indicator == PTTIndicatorRecording || indicator == PTTIndicatorTranscribing;
+    pttIcon.image = busy ? pttSmallMicrophoneInsideBorder : pttTemplateMicrophone;
+    pttShowBorderFor(indicator);
 }
 
 static void pttApplyIndicatorOnMainThread(int indicator) {
@@ -205,8 +221,8 @@ void pttInstallMenuBarIcon(void) {
         pttBuildMicrophoneImages();
         pttStatusItem = [[[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength] retain];
         pttStatusItem.menu = pttBuildMenu();
-        pttInstallAnimatedIconInside(pttStatusItem.button);
-        pttInstallProgressBorderInside(pttStatusItem.button);
+        pttInstallIconInside(pttStatusItem.button);
+        pttInstallBorderInside(pttStatusItem.button);
         pttApplyIndicatorOnMainThread(PTTIndicatorIdle);
     });
 }
