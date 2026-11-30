@@ -24,6 +24,8 @@ func main() {
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
+		StartHidden:        true,
+		HideWindowOnClose:  true,
 		BackgroundColour:   &options.RGBA{R: 18, G: 18, B: 20, A: 255},
 		OnStartup:          app.startup,
 		OnShutdown:         app.shutdown,

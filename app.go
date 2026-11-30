@@ -102,6 +102,10 @@ type App struct {
 	stopPumping         chan struct{}
 	recordingsFinishing atomic.Int32
 	lastRunNumber       atomic.Int64
+
+	microphoneWarmedForTalkKey bool
+	talkKeyRun                 int64
+	talkKey                    *capsLockTalkKey
 }
 
 var selfTestHook func(*App)
@@ -169,6 +173,15 @@ func (a *App) startup(ctx context.Context) {
 	a.models = NewModelManager(modelsDir, a.idleTimeBeforeUnload, a.publishModelEvent)
 	runtime.LogInfof(ctx, "models load on first recording and unload after %s idle", a.idleTimeBeforeUnload)
 
+	installMenuBarIcon(a.openWindow, a.quit)
+	go turnTalkKeyEdgesIntoGestures(talkKeyEdges, holdLongerThanThisToTalk, talkKeyGestures{
+		pressed:     a.warmMicrophoneInCaseThisBecomesAHold,
+		tapped:      a.discardWarmMicrophoneAndToggleCapsLock,
+		holdStarted: a.startTalkKeyRecording,
+		holdEnded:   a.stopTalkKeyRecording,
+	})
+	a.talkKey = startCapsLockTalkKey(func(format string, args ...any) { runtime.LogInfof(ctx, format, args...) })
+
 	go a.publishProcessStatsEverySecond()
 	if selfTestHook != nil {
 		go selfTestHook(a)
@@ -195,6 +208,9 @@ func (a *App) publishLiveEvent(event LiveEvent) {
 }
 
 func (a *App) shutdown(_ context.Context) {
+	if a.talkKey != nil {
+		a.talkKey.Release()
+	}
 	if a.recorder != nil {
 		a.recorder.Close()
 	}
@@ -263,7 +279,9 @@ func (a *App) StartRecording(options RunOptions) (StartResult, error) {
 		return StartResult{}, errors.New("select at least one model")
 	}
 
-	if err := a.recorder.Start(); err != nil {
+	if a.microphoneWarmedForTalkKey {
+		a.microphoneWarmedForTalkKey = false
+	} else if err := a.recorder.Start(); err != nil {
 		return StartResult{}, err
 	}
 	recording := &liveRecording{
@@ -279,6 +297,7 @@ func (a *App) StartRecording(options RunOptions) (StartResult, error) {
 	a.models.ResetIdleTimers()
 	a.recordingsFinishing.Add(1)
 
+	showIndicator(IndicatorRecording)
 	go a.pumpMicrophoneIntoRecording(recording, a.stopPumping)
 	go a.loadInPriorityOrderAndStream(recording, ids)
 	return StartResult{Run: recording.number, ModelIDs: ids}, nil
@@ -312,6 +331,7 @@ func (a *App) loadInPriorityOrderAndStream(recording *liveRecording, ids []strin
 		higherPriorityLoaded = thisLoaded
 	}
 	workers.Wait()
+	showIndicator(IndicatorIdle)
 	runtime.EventsEmit(a.ctx, eventRunFinished, recording.number)
 }
 
@@ -357,8 +377,71 @@ func (a *App) StopRecording() StopResult {
 	if alreadyPumped := recording.audio.Len(); alreadyPumped < len(everythingRecorded) {
 		recording.audio.Append(everythingRecorded[alreadyPumped:])
 	}
+	showIndicator(IndicatorTranscribing)
 	recording.stoppedAt = time.Now()
 	recording.audio.End()
 	close(recording.stopped)
 	return StopResult{Run: recording.number, AudioSeconds: float64(len(everythingRecorded)) / sampleRate}
+}
+
+func (a *App) openWindow() {
+	bringAppToFront()
+	runtime.WindowShow(a.ctx)
+	runtime.WindowUnminimise(a.ctx)
+}
+
+func (a *App) quit() {
+	a.StopRecording()
+	runtime.Quit(a.ctx)
+}
+
+func (a *App) warmMicrophoneInCaseThisBecomesAHold() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	busy := a.recorder == nil || a.recordingInProgress != nil || a.recordingsFinishing.Load() > 0 || a.microphoneWarmedForTalkKey
+	if busy {
+		return
+	}
+	if err := a.recorder.Start(); err != nil {
+		runtime.LogErrorf(a.ctx, "talk key: %v", err)
+		return
+	}
+	a.microphoneWarmedForTalkKey = true
+}
+
+func (a *App) discardWarmMicrophoneAndToggleCapsLock() {
+	toggleCapsLockLikeANormalPress()
+	a.discardWarmMicrophone()
+}
+
+func (a *App) discardWarmMicrophone() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.microphoneWarmedForTalkKey {
+		a.microphoneWarmedForTalkKey = false
+		a.recorder.Stop()
+	}
+}
+
+func (a *App) startTalkKeyRecording() {
+	started, err := a.StartRecording(RunOptions{ModelIDs: []string{enabledModelList[0].ID}, Language: LangAutoEnglishOrPortuguese})
+	if err != nil {
+		runtime.LogInfof(a.ctx, "talk key: not recording: %v", err)
+		a.discardWarmMicrophone()
+		return
+	}
+	a.mu.Lock()
+	a.talkKeyRun = started.Run
+	a.mu.Unlock()
+}
+
+func (a *App) stopTalkKeyRecording() {
+	a.mu.Lock()
+	run := a.talkKeyRun
+	a.talkKeyRun = 0
+	stillOurRecording := run != 0 && a.recordingInProgress != nil && a.recordingInProgress.number == run
+	a.mu.Unlock()
+	if stillOurRecording {
+		a.StopRecording()
+	}
 }
