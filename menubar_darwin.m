@@ -1,4 +1,5 @@
 #import <Cocoa/Cocoa.h>
+#import <QuartzCore/QuartzCore.h>
 #include "menubar_darwin.h"
 
 extern void goMenuBarOpenWindowClicked(void);
@@ -7,6 +8,13 @@ extern void goMenuBarQuitClicked(void);
 extern void goMenuBarModelChosen(char *modelID);
 
 static const CGFloat pttMicrophonePointSize = 15;
+static const CGFloat pttMicrophonePointSizeInsideBorder = 12;
+static const CGFloat pttProgressBorderInset = 2;
+static const CGFloat pttProgressBorderCornerRadius = 5;
+static const CGFloat pttProgressBorderLineWidth = 1.5;
+static const CGFloat pttProgressTrackOpacity = 0.25;
+static const CGFloat pttProgressRunnerShareOfBorder = 0.3;
+static const CFTimeInterval pttProgressSecondsPerLap = 1.1;
 
 @interface PTTMenuTarget : NSObject
 - (void)openWindow:(id)sender;
@@ -34,7 +42,10 @@ static NSStatusItem *pttStatusItem;
 static PTTMenuTarget *pttMenuTarget;
 static NSImage *pttTemplateMicrophone;
 static NSImage *pttRedMicrophone;
-static NSImage *pttTranscribingDots;
+static NSImage *pttSmallMicrophoneInsideBorder;
+static NSView *pttProgressBorder;
+static CAShapeLayer *pttProgressTrack;
+static CAShapeLayer *pttProgressRunner;
 static NSImageView *pttAnimatedIcon;
 static NSMenu *pttModelMenu;
 
@@ -50,9 +61,9 @@ static void pttBuildMicrophoneImages(void) {
     [pttTemplateMicrophone setTemplate:YES];
     pttRedMicrophone = pttMicrophoneWithConfiguration([NSImageSymbolConfiguration configurationWithPaletteColors:@[[NSColor systemRedColor]]]);
     [pttRedMicrophone setTemplate:NO];
-    NSImageSymbolConfiguration *size = [NSImageSymbolConfiguration configurationWithPointSize:pttMicrophonePointSize weight:NSFontWeightBold];
-    pttTranscribingDots = [[[NSImage imageWithSystemSymbolName:@"ellipsis" accessibilityDescription:@"Push to Talk: transcribing"] imageWithSymbolConfiguration:size] retain];
-    [pttTranscribingDots setTemplate:YES];
+    NSImage *symbol = [NSImage imageWithSystemSymbolName:@"mic.fill" accessibilityDescription:@"Push to Talk: transcribing"];
+    pttSmallMicrophoneInsideBorder = [[symbol imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:pttMicrophonePointSizeInsideBorder weight:NSFontWeightRegular]] retain];
+    [pttSmallMicrophoneInsideBorder setTemplate:YES];
 }
 
 static NSMenu *pttBuildMenu(void) {
@@ -93,16 +104,77 @@ static void pttInstallAnimatedIconInside(NSStatusBarButton *button) {
     [button addSubview:pttAnimatedIcon];
 }
 
+static CAShapeLayer *pttBorderLayer(CGPathRef path, CGFloat opacity) {
+    CAShapeLayer *layer = [CAShapeLayer layer];
+    layer.path = path;
+    layer.fillColor = nil;
+    layer.lineWidth = pttProgressBorderLineWidth;
+    layer.lineCap = kCALineCapRound;
+    layer.opacity = opacity;
+    return layer;
+}
+
+static void pttInstallProgressBorderInside(NSStatusBarButton *button) {
+    pttProgressBorder = [[NSView alloc] initWithFrame:button.bounds];
+    pttProgressBorder.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    pttProgressBorder.wantsLayer = YES;
+    pttProgressBorder.hidden = YES;
+    [button addSubview:pttProgressBorder];
+}
+
+static void pttLayOutProgressBorderInCurrentAppearance(void) {
+    [pttProgressTrack removeFromSuperlayer];
+    [pttProgressRunner removeFromSuperlayer];
+    NSRect box = NSInsetRect(pttProgressBorder.bounds, pttProgressBorderInset, pttProgressBorderInset);
+    CGPathRef path = CGPathCreateWithRoundedRect(NSRectToCGRect(box), pttProgressBorderCornerRadius, pttProgressBorderCornerRadius, NULL);
+    CGFloat lengthOfTheWholeBorder = 2 * (box.size.width + box.size.height) - (8 - 2 * M_PI) * pttProgressBorderCornerRadius;
+    pttProgressTrack = pttBorderLayer(path, pttProgressTrackOpacity);
+    pttProgressRunner = pttBorderLayer(path, 1);
+    CGPathRelease(path);
+
+    __block CGColorRef labelColor = NULL;
+    [pttProgressBorder.effectiveAppearance performAsCurrentDrawingAppearance:^{
+        labelColor = CGColorRetain([NSColor labelColor].CGColor);
+    }];
+    pttProgressTrack.strokeColor = labelColor;
+    pttProgressRunner.strokeColor = labelColor;
+    CGColorRelease(labelColor);
+
+    CGFloat runnerLength = lengthOfTheWholeBorder * pttProgressRunnerShareOfBorder;
+    pttProgressRunner.lineDashPattern = @[@(runnerLength), @(lengthOfTheWholeBorder - runnerLength)];
+    [pttProgressBorder.layer addSublayer:pttProgressTrack];
+    [pttProgressBorder.layer addSublayer:pttProgressRunner];
+
+    BOOL userAskedForLessMotion = [NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceMotion;
+    if (userAskedForLessMotion) {
+        pttProgressRunner.hidden = YES;
+        return;
+    }
+    CABasicAnimation *lap = [CABasicAnimation animationWithKeyPath:@"lineDashPhase"];
+    lap.fromValue = @0;
+    lap.toValue = @(lengthOfTheWholeBorder);
+    lap.duration = pttProgressSecondsPerLap;
+    lap.repeatCount = HUGE_VALF;
+    [pttProgressRunner addAnimation:lap forKey:@"lap"];
+}
+
+static void pttShowProgressBorder(BOOL visible) {
+    if (visible) {
+        pttLayOutProgressBorderInCurrentAppearance();
+    }
+    pttProgressBorder.hidden = !visible;
+}
+
 static void pttApplyAnimatedIndicator(int indicator) {
     [pttAnimatedIcon removeAllSymbolEffects];
+    pttShowProgressBorder(indicator == PTTIndicatorTranscribing);
     switch (indicator) {
     case PTTIndicatorRecording:
         pttAnimatedIcon.image = pttRedMicrophone;
         [pttAnimatedIcon addSymbolEffect:[[NSSymbolPulseEffect effect] effectWithWholeSymbol] options:pttRepeatForever() animated:YES];
         break;
     case PTTIndicatorTranscribing:
-        pttAnimatedIcon.image = pttTranscribingDots;
-        [pttAnimatedIcon addSymbolEffect:[[[NSSymbolVariableColorEffect effect] effectWithIterative] effectWithNonReversing] options:pttRepeatForever() animated:YES];
+        pttAnimatedIcon.image = pttSmallMicrophoneInsideBorder;
         break;
     default:
         pttAnimatedIcon.image = pttTemplateMicrophone;
@@ -134,6 +206,7 @@ void pttInstallMenuBarIcon(void) {
         pttStatusItem = [[[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength] retain];
         pttStatusItem.menu = pttBuildMenu();
         pttInstallAnimatedIconInside(pttStatusItem.button);
+        pttInstallProgressBorderInside(pttStatusItem.button);
         pttApplyIndicatorOnMainThread(PTTIndicatorIdle);
     });
 }

@@ -1,7 +1,7 @@
 package main
 
 /*
-#cgo LDFLAGS: -framework Cocoa -framework Symbols
+#cgo LDFLAGS: -framework Cocoa -framework Symbols -framework QuartzCore
 #include <stdlib.h>
 #include "menubar_darwin.h"
 */

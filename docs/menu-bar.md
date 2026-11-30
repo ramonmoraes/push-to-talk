@@ -25,7 +25,7 @@ whether the microphone is recording right now.
 |---|---|---|
 | Idle | Nothing is happening. This is also the state while the model is unloaded. | Monochrome microphone. It is a macOS template image, so it follows a light or dark menu bar like the system icons do. |
 | Recording | From the moment Caps Lock has been held past the tap threshold until it is released. | The same microphone, painted **red**, pulsing gently. This tells you the mic is live. |
-| Transcribing | From the release of Caps Lock until the text has been typed into the active app. | Three dots that fill in one after another, like a "typing…" indicator. |
+| Transcribing | From the release of Caps Lock until the text has been typed into the active app. | A smaller microphone inside a rounded border, with a bright segment running clockwise around it like a progress tracer. |
 
 Flow:
 
@@ -112,8 +112,11 @@ These notes are not decisions yet.
   main thread that Wails already runs. The icon is drawn by an `NSImageView`
   inside the status item's button, so it can play SF Symbol effects. Idle is
   `mic.fill` as a template image. Recording is the same symbol in system red
-  with a continuous Pulse effect. Transcribing is `ellipsis` with an iterative
-  Variable Color effect. These effects need macOS 14, so that is now the minimum
+  with a continuous Pulse effect. Transcribing is a 12 pt `mic.fill` inside
+  a rounded border drawn with `CAShapeLayer`: a faint track, and a dash covering
+  30% of the border that laps clockwise every 1.1 s (an animated
+  `lineDashPhase`). Its colour follows the menu bar's light or dark appearance.
+  With Reduce Motion on, only the still track is shown. These effects need macOS 14, so that is now the minimum
   macOS version.
 - **No Dock icon**: `LSUIElement` is set in both plists, and the activation
   policy is set to Accessory at startup, because Wails sets it to Regular on launch.
