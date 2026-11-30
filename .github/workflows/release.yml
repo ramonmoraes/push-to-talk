@@ -1,0 +1,124 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, like v1.2.3. The tag is created on the selected branch if it does not exist."
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ github.event.inputs.version || github.ref_name }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+    steps:
+      - id: check
+        run: |
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$VERSION' is not a version like v1.2.3 or v1.2.3-beta.1"
+            exit 1
+          fi
+          echo "tag=$VERSION" >> "$GITHUB_OUTPUT"
+          if [[ "$VERSION" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: macos-universal
+            runner: macos-latest
+            wails_platform: darwin/universal
+            package: scripts/package-macos-release.sh
+    name: build (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install the Wails CLI that matches go.mod
+        shell: bash
+        run: go install "github.com/wailsapp/wails/v2/cmd/wails@$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2)"
+
+      - name: Build
+        shell: bash
+        run: wails build -clean -platform ${{ matrix.wails_platform }} -ldflags "-X main.modelsChosenAtBuildTime=all"
+
+      - name: Package
+        shell: bash
+        run: ${{ matrix.package }} "${{ needs.version.outputs.tag }}" dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Write install notes
+        run: |
+          cat > install-notes.md <<'NOTES'
+          ## Install on macOS
+
+          1. Download `push-to-talk-${{ needs.version.outputs.tag }}-macos-universal.zip` and unzip it.
+          2. The app is not notarized, so clear the download quarantine before the first launch:
+             `xattr -dr com.apple.quarantine push-to-talk.app`
+          3. The speech models are not in the download. Put a `models` folder in any folder that contains the app, and fill it with `make download-models` from a clone of this repository, or point `PTT_MODELS_DIR` at it.
+          4. Grant Accessibility and Input Monitoring when macOS asks.
+          NOTES
+
+      - name: Create or update the release page
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            exit 0
+          fi
+          prerelease_flag=()
+          if [ "$PRERELEASE" = "true" ]; then prerelease_flag=(--prerelease); fi
+          gh release create "$TAG" dist/* \
+            --title "$TAG" \
+            --target "$GITHUB_SHA" \
+            --notes-file install-notes.md \
+            --generate-notes \
+            "${prerelease_flag[@]}"
