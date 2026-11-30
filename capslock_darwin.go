@@ -65,12 +65,11 @@ func startCapsLockTalkKey(logf func(format string, args ...any)) *capsLockTalkKe
 }
 
 func (k *capsLockTalkKey) waitForPermissionThenTakeOverCapsLock() {
-	askedForPermission := false
+	var lastReported permissionState
 	for C.pttStartTalkKeyTap(macVirtualKeyCodeF18) == 0 {
-		if !askedForPermission {
-			k.logf("Caps Lock push-to-talk needs the Accessibility permission (System Settings > Privacy & Security > Accessibility)")
-			C.pttAskForAccessibilityPermission()
-			askedForPermission = true
+		if now := currentPermissions(); now != lastReported {
+			k.reportAndAskForMissingPermission(now)
+			lastReported = now
 		}
 		select {
 		case <-k.stopWaitingForPermission:
@@ -84,6 +83,34 @@ func (k *capsLockTalkKey) waitForPermissionThenTakeOverCapsLock() {
 		return
 	}
 	k.logf("hold Caps Lock to talk")
+}
+
+type permissionState struct {
+	checked         bool
+	accessibility   bool
+	inputMonitoring bool
+}
+
+func currentPermissions() permissionState {
+	return permissionState{
+		checked:         true,
+		accessibility:   C.pttHasAccessibilityPermission() == 1,
+		inputMonitoring: C.pttHasInputMonitoringPermission() == 1,
+	}
+}
+
+func (k *capsLockTalkKey) reportAndAskForMissingPermission(now permissionState) {
+	k.logf("Caps Lock key hook could not start: accessibility=%v input monitoring=%v", now.accessibility, now.inputMonitoring)
+	switch {
+	case !now.accessibility:
+		k.logf("grant Accessibility in System Settings > Privacy & Security > Accessibility; if push-to-talk is already on there, it was granted to an older build: run `make reset-permissions` and relaunch")
+		C.pttAskForAccessibilityPermission()
+	case !now.inputMonitoring:
+		k.logf("grant Input Monitoring in System Settings > Privacy & Security > Input Monitoring")
+		C.pttAskForInputMonitoringPermission()
+	default:
+		k.logf("both permissions look granted but macOS still refused the key hook; run `make reset-permissions`, relaunch and grant them again")
+	}
 }
 
 func (k *capsLockTalkKey) remapCapsLockUnlessReleased() error {

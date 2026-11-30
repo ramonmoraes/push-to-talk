@@ -46,6 +46,18 @@ void pttAskForAccessibilityPermission(void) {
     AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
 }
 
+int pttHasAccessibilityPermission(void) {
+    return AXIsProcessTrusted() ? 1 : 0;
+}
+
+int pttHasInputMonitoringPermission(void) {
+    return CGPreflightListenEventAccess() ? 1 : 0;
+}
+
+void pttAskForInputMonitoringPermission(void) {
+    CGRequestListenEventAccess();
+}
+
 int pttStartTalkKeyTap(int keyCode) {
     __block int started = 0;
     pttRunOnMainThreadAndWait(^{
