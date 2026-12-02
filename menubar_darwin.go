@@ -24,6 +24,7 @@ var (
 	menuBarModelChosen       = func(modelID string) {}
 	menuBarWebhookHotkey     = func(hotkeyID string) {}
 	menuBarConfigureWebhook  = func() {}
+	menuBarOpenOutbox        = func() {}
 )
 
 func installMenuBarIcon(onOpenWindow, onShowLogs, onQuit func()) {
@@ -67,9 +68,14 @@ func goMenuBarModelChosen(modelID *C.char) {
 	go menuBarModelChosen(id)
 }
 
-func onWebhookMenuChoices(hotkeyChosen func(hotkeyID string), configureClicked func()) {
-	menuBarWebhookHotkey, menuBarConfigureWebhook = hotkeyChosen, configureClicked
+func onWebhookMenuChoices(hotkeyChosen func(hotkeyID string), configureClicked, outboxClicked func()) {
+	menuBarWebhookHotkey, menuBarConfigureWebhook, menuBarOpenOutbox = hotkeyChosen, configureClicked, outboxClicked
 }
+
+func showOutboxWaitingInMenuBar(waiting int) { C.pttShowOutboxWaiting(C.int(waiting)) }
+
+//export goMenuBarOpenOutboxClicked
+func goMenuBarOpenOutboxClicked() { go menuBarOpenOutbox() }
 
 func listWebhookHotkeysInMenuBar(choices []webhookHotkey, chosenID string) {
 	C.pttClearWebhookHotkeyMenu()

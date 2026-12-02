@@ -19,7 +19,8 @@ func (a *App) setUpWebhookKey(settings savedSettings) {
 	a.webhook = settings.webhookConfigOrDefault()
 	a.webhookHotkeyID = hotkey.ID
 	listWebhookHotkeysInMenuBar(webhookHotkeyChoices, hotkey.ID)
-	onWebhookMenuChoices(a.useWebhookHotkey, a.openWebhookSettings)
+	onWebhookMenuChoices(a.useWebhookHotkey, a.openWebhookSettings, a.openOutboxWindow)
+	a.openOutboxAndStartDelivering()
 	listenForWebhookKey(hotkey)
 	go turnTalkKeyEdgesIntoGestures(webhookKeyEdges, holdLongerThanThisToTalk, talkKeyGestures{
 		pressed:     a.warmMicrophoneInCaseThisBecomesAHold,
@@ -80,11 +81,13 @@ func (a *App) SaveWebhookSettings(config WebhookConfig) error {
 	a.webhook = config
 	a.mu.Unlock()
 	runtime.LogInfof(a.ctx, "webhook now sends %s %s", config.Method, config.URL)
+	a.retryHeldDeliveriesWithTheNewSettings()
 	return nil
 }
 
 func (a *App) SendTestToWebhook(config WebhookConfig) (WebhookResult, error) {
 	result, err := sendToWebhook(config, WebhookMessage{
+		ID:         webhookTestDeliveryID,
 		Text:       webhookTestText,
 		Language:   LangEnglish,
 		Model:      a.currentTalkKeyModel(),
@@ -117,20 +120,33 @@ func (a *App) sendToWebhookIfAsked(recording *liveRecording) {
 		return
 	}
 	a.showOverlayIfStillShowing(recording.number, message.Text, "Sending…")
-	go a.sendAndShowTheOutcome(recording.number, a.currentWebhookConfig(), message)
+	if a.outbox == nil {
+		go a.sendOnceWithoutTheOutbox(recording.number, a.currentWebhookConfig(), message)
+		return
+	}
+	if _, err := a.outbox.Enqueue(recording.number, message, recording.startedAt); err != nil {
+		runtime.LogErrorf(a.ctx, "run %d: could not queue the dictation, sending once without the outbox: %v", recording.number, err)
+		go a.sendOnceWithoutTheOutbox(recording.number, a.currentWebhookConfig(), message)
+		return
+	}
+	a.outboxChanged()
 }
 
-func (a *App) sendAndShowTheOutcome(run int64, config WebhookConfig, message WebhookMessage) {
+func (a *App) sendOnceWithoutTheOutbox(run int64, config WebhookConfig, message WebhookMessage) {
 	result, err := sendToWebhook(config, message)
 	if err != nil {
+		failure := classifyDeliveryFailure(result, err, time.Duration(config.withDefaultsFilledIn().TimeoutSeconds)*time.Second)
 		runtime.LogErrorf(a.ctx, "run %d: webhook did not take %q: %v %s", run, message.Text, err, result.ResponseBody)
-		a.showOverlayIfStillShowing(run, message.Text, "Not sent: "+err.Error())
-		time.AfterFunc(overlayLingersAfterWebhookFailed, func() { a.hideOverlayIfStillShowing(run) })
+		a.showOutcomeThenHide(run, message.Text, "Not sent: "+failure.summary, overlayLingersAfterWebhookFailed)
 		return
 	}
 	runtime.LogInfof(a.ctx, "run %d: sent %q to the webhook, %s in %dms", run, message.Text, result.Status, result.DurationMs)
-	a.showOverlayIfStillShowing(run, message.Text, "Sent ✓")
-	time.AfterFunc(overlayLingersAfterWebhookAccepted, func() { a.hideOverlayIfStillShowing(run) })
+	a.showOutcomeThenHide(run, message.Text, "Sent ✓", overlayLingersAfterWebhookAccepted)
+}
+
+func (a *App) showOutcomeThenHide(run int64, text, outcome string, linger time.Duration) {
+	a.showOverlayIfStillShowing(run, text, outcome)
+	time.AfterFunc(linger, func() { a.hideOverlayIfStillShowing(run) })
 }
 
 func (a *App) showOverlayIfStillShowing(run int64, text, status string) {

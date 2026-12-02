@@ -1,5 +1,6 @@
 import './style.css';
 import './webhook';
+import './outbox';
 import {
   IdleTimeoutSeconds, ModelInfo, Models, StartRecording, StopRecording, UnloadModels,
 } from '../wailsjs/go/main/App';

@@ -27,6 +27,7 @@
     </div>
     <button id="unload" class="plain">Unload models</button>
     <button id="open-webhook" class="plain">Webhook…</button>
+    <button id="open-outbox" class="plain">Outbox</button>
   </section>
 
   <section class="models" id="models"></section>
@@ -85,7 +86,7 @@
 
     <p class="webhook-hint">
       URL, header values and body are <a href="https://pkg.go.dev/text/template" target="_blank" rel="noreferrer">Go templates</a>.
-      Fields: <code>{{.Text}}</code> <code>{{.Language}}</code> <code>{{.Model}}</code> <code>{{.AudioSeconds}}</code> <code>{{.RecordedAt}}</code>.
+      Fields: <code>{{.ID}}</code> <code>{{.Text}}</code> <code>{{.Language}}</code> <code>{{.Model}}</code> <code>{{.AudioSeconds}}</code> <code>{{.RecordedAt}}</code>.
       Use <code>{{json .Text}}</code> inside JSON and <code>{{urlquery .Text}}</code> inside a URL.
     </p>
 
@@ -99,6 +100,25 @@
     </footer>
   </form>
 </dialog>
+<dialog id="outbox" class="webhook outbox" aria-labelledby="outbox-title">
+  <div class="outbox-body">
+    <header class="webhook-head">
+      <h2 id="outbox-title">Outbox</h2>
+      <p id="outbox-summary" class="webhook-hint"></p>
+    </header>
+    <ol id="outbox-list" class="outbox-list"></ol>
+    <p id="outbox-empty" class="outbox-empty">Nothing waiting. Every dictation reached the webhook.</p>
+    <p id="outbox-outcome" class="webhook-outcome" role="status" aria-live="polite"></p>
+    <footer class="webhook-actions">
+      <button id="outbox-retry-all" type="button" class="plain">Retry all</button>
+      <button id="outbox-discard-all" type="button" class="plain">Discard all</button>
+      <button id="outbox-clear-sent" type="button" class="plain">Clear sent</button>
+      <span class="grow"></span>
+      <button id="outbox-close" type="button" class="plain primary">Close</button>
+    </footer>
+  </div>
+</dialog>
+
 <script src="./src/main.ts" type="module"></script>
 </body>
 </html>

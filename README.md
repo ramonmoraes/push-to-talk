@@ -26,7 +26,11 @@ A second hotkey sends what you say to an HTTP endpoint instead of typing it.
 
 ![Overlay showing Sending, Sent and Not sent after release](docs/screenshots/webhook-overlay.png)
 
-The URL, header values and body are [Go templates](https://pkg.go.dev/text/template) with `{{.Text}}`, `{{.Language}}`, `{{.Model}}`, `{{.AudioSeconds}}` and `{{.RecordedAt}}`. Use `{{json .Text}}` inside JSON and `{{urlquery .Text}}` inside a URL. The default body is `{"text": {{json .Text}}}` with `Content-Type: application/json`.
+The URL, header values and body are [Go templates](https://pkg.go.dev/text/template) with `{{.ID}}`, `{{.Text}}`, `{{.Language}}`, `{{.Model}}`, `{{.AudioSeconds}}` and `{{.RecordedAt}}`. Use `{{json .Text}}` inside JSON and `{{urlquery .Text}}` inside a URL. The default body is `{"text": {{json .Text}}}` with `Content-Type: application/json`.
+
+**Nothing you say is lost when the endpoint is down.** Every dictation is written to a SQLite database before it is sent (`~/Library/Application Support/Push to Talk/push-to-talk.sqlite`). If the server is unreachable, times out, or answers 5xx or 429, the dictation is retried in the background after 30 s, 1 min, 2 min, 5 min, then every 30 min. Any other 4xx is held until you change the webhook settings or retry it. **Send to Webhook › Outbox…** lists what is waiting, with Retry, Copy and Discard, and lets you clear the history of what was sent. An orange dot on the menu bar icon means something is waiting. `{{.ID}}` stays the same across retries, so the server can ignore a duplicate.
+
+![Outbox with two dictations retrying and one held](docs/screenshots/window-outbox.png)
 
 A modifier key still works in shortcuts: pressing another key while it is down cancels the recording. Settings, headers included, are kept in `~/Library/Application Support/Push to Talk/settings.json`, readable only by you.
 

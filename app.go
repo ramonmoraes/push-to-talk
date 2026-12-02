@@ -28,7 +28,10 @@ const (
 	eventProcessStats = "stats"
 	eventRunFinished  = "run:done"
 	eventOpenWebhook  = "webhook:configure"
+	eventOpenOutbox   = "outbox:open"
 )
+
+var errOutboxUnavailable = errors.New("the outbox database could not be opened; see the log")
 
 type transcriptDestination int
 
@@ -38,7 +41,11 @@ const (
 	transcriptSentToWebhook
 )
 
-const webhookTestText = "This is a test from Push to Talk."
+const (
+	webhookTestText       = "This is a test from Push to Talk."
+	webhookTestDeliveryID = "test"
+	eventOutboxChanged    = "outbox"
+)
 
 var errNoMicrophone = errors.New("microphone is not available")
 
@@ -122,6 +129,8 @@ type App struct {
 	webhook                    WebhookConfig
 	webhookHotkeyID            string
 	runShowingTheOverlay       int64
+	outbox                     *outbox
+	outboxWorker               *outboxWorker
 }
 
 type WebhookSettingsView struct {
@@ -253,6 +262,7 @@ func (a *App) shutdown(_ context.Context) {
 	if a.talkKey != nil {
 		a.talkKey.Release()
 	}
+	a.closeOutbox()
 	if a.recorder != nil {
 		a.recorder.Close()
 	}

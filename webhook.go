@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"text/template"
 	"time"
@@ -41,6 +42,7 @@ type WebhookConfig struct {
 }
 
 type WebhookMessage struct {
+	ID           string
 	Text         string
 	Language     string
 	Model        string
@@ -53,6 +55,7 @@ type WebhookResult struct {
 	Status       string `json:"statusText"`
 	ResponseBody string `json:"response"`
 	DurationMs   int64  `json:"ms"`
+	retryAfter   time.Duration
 }
 
 func defaultWebhookConfig() WebhookConfig {
@@ -109,7 +112,7 @@ func (c WebhookConfig) Validate() error {
 	return err
 }
 
-var sampleWebhookMessage = WebhookMessage{Text: "sample", Language: LangEnglish, Model: "sample", RecordedAt: time.Now().Format(time.RFC3339)}
+var sampleWebhookMessage = WebhookMessage{ID: "sample", Text: "sample", Language: LangEnglish, Model: "sample", RecordedAt: time.Now().Format(time.RFC3339)}
 
 func validateWebhookURLTemplate(rawURL string) error {
 	if _, err := renderWebhookTemplate("URL", rawURL, sampleWebhookMessage); err != nil {
@@ -193,8 +196,12 @@ func buildWebhookRequest(ctx context.Context, config WebhookConfig, message Webh
 }
 
 func sendToWebhook(config WebhookConfig, message WebhookMessage) (WebhookResult, error) {
+	return sendToWebhookUnlessCancelled(context.Background(), config, message)
+}
+
+func sendToWebhookUnlessCancelled(parent context.Context, config WebhookConfig, message WebhookMessage) (WebhookResult, error) {
 	config = config.withDefaultsFilledIn()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(config.TimeoutSeconds)*time.Second)
+	ctx, cancel := context.WithTimeout(parent, time.Duration(config.TimeoutSeconds)*time.Second)
 	defer cancel()
 	request, err := buildWebhookRequest(ctx, config, message)
 	if err != nil {
@@ -212,10 +219,25 @@ func sendToWebhook(config WebhookConfig, message WebhookMessage) (WebhookResult,
 		Status:       response.Status,
 		ResponseBody: string(bytes.TrimSpace(responseStart)),
 		DurationMs:   time.Since(startedAt).Milliseconds(),
+		retryAfter:   parseRetryAfter(response.Header.Get("Retry-After"), time.Now()),
 	}
 	endpointAccepted := response.StatusCode >= 200 && response.StatusCode < 300
 	if !endpointAccepted {
 		return result, fmt.Errorf("endpoint answered %s", response.Status)
 	}
 	return result, nil
+}
+
+func parseRetryAfter(header string, now time.Time) time.Duration {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return 0
+	}
+	if seconds, err := strconv.Atoi(header); err == nil && seconds > 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	if at, err := http.ParseTime(header); err == nil && at.After(now) {
+		return at.Sub(now)
+	}
+	return 0
 }
