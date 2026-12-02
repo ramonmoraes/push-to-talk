@@ -26,6 +26,7 @@
       <button data-value="pt">Português</button>
     </div>
     <button id="unload" class="plain">Unload models</button>
+    <button id="open-webhook" class="plain">Webhook…</button>
   </section>
 
   <section class="models" id="models"></section>
@@ -48,6 +49,56 @@
 
   <footer id="proc" class="proc">Process: –</footer>
 </main>
+
+<dialog id="webhook" class="webhook" aria-labelledby="webhook-title">
+  <form id="webhook-form" method="dialog">
+    <header class="webhook-head">
+      <h2 id="webhook-title">Send to webhook</h2>
+      <p id="webhook-hotkey" class="webhook-hint"></p>
+    </header>
+
+    <div class="webhook-row">
+      <label class="field method-field">
+        <span>Method</span>
+        <select id="webhook-method"></select>
+      </label>
+      <label class="field grow">
+        <span>URL</span>
+        <input id="webhook-url" type="text" inputmode="url" spellcheck="false" autocomplete="off" placeholder="https://example.com/hooks/dictation">
+      </label>
+    </div>
+
+    <label class="field">
+      <span>Headers <small>one per line, <code>Name: value</code></small></span>
+      <textarea id="webhook-headers" rows="3" spellcheck="false" placeholder="Authorization: Bearer …"></textarea>
+    </label>
+
+    <label class="field">
+      <span>Body</span>
+      <textarea id="webhook-body" rows="4" spellcheck="false"></textarea>
+    </label>
+
+    <label class="field timeout-field">
+      <span>Timeout <small>seconds</small></span>
+      <input id="webhook-timeout" type="number" min="1" max="300" step="1">
+    </label>
+
+    <p class="webhook-hint">
+      URL, header values and body are <a href="https://pkg.go.dev/text/template" target="_blank" rel="noreferrer">Go templates</a>.
+      Fields: <code>{{.Text}}</code> <code>{{.Language}}</code> <code>{{.Model}}</code> <code>{{.AudioSeconds}}</code> <code>{{.RecordedAt}}</code>.
+      Use <code>{{json .Text}}</code> inside JSON and <code>{{urlquery .Text}}</code> inside a URL.
+    </p>
+
+    <p id="webhook-outcome" class="webhook-outcome" role="status" aria-live="polite"></p>
+
+    <footer class="webhook-actions">
+      <button id="webhook-test" type="button" class="plain">Send test</button>
+      <span class="grow"></span>
+      <button id="webhook-cancel" type="button" class="plain">Cancel</button>
+      <button id="webhook-save" type="submit" class="plain primary">Save</button>
+    </footer>
+  </form>
+</dialog>
 <script src="./src/main.ts" type="module"></script>
 </body>
 </html>

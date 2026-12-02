@@ -4,16 +4,23 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 const (
-	settingsDirName  = "Push to Talk"
-	settingsFileName = "settings.json"
+	settingsDirName                           = "Push to Talk"
+	settingsFileName                          = "settings.json"
+	settingsReadableOnlyByUserBecauseOfTokens = 0o600
+	settingsDirPermissions                    = 0o755
 )
 
 type savedSettings struct {
-	TalkKeyModel string `json:"talkKeyModel"`
+	TalkKeyModel  string         `json:"talkKeyModel"`
+	WebhookHotkey string         `json:"webhookHotkey,omitempty"`
+	Webhook       *WebhookConfig `json:"webhook,omitempty"`
 }
+
+var settingsFileMu sync.Mutex
 
 func settingsPath() string {
 	configDir, err := os.UserConfigDir()
@@ -24,6 +31,12 @@ func settingsPath() string {
 }
 
 func loadSettings() savedSettings {
+	settingsFileMu.Lock()
+	defer settingsFileMu.Unlock()
+	return loadSettingsLocked()
+}
+
+func loadSettingsLocked() savedSettings {
 	var settings savedSettings
 	if data, err := os.ReadFile(settingsPath()); err == nil {
 		_ = json.Unmarshal(data, &settings)
@@ -31,15 +44,26 @@ func loadSettings() savedSettings {
 	return settings
 }
 
-func saveSettings(settings savedSettings) error {
-	if err := os.MkdirAll(filepath.Dir(settingsPath()), 0o755); err != nil {
+func changeSettings(change func(*savedSettings)) error {
+	settingsFileMu.Lock()
+	defer settingsFileMu.Unlock()
+	settings := loadSettingsLocked()
+	change(&settings)
+	return saveSettingsLocked(settings)
+}
+
+func saveSettingsLocked(settings savedSettings) error {
+	if err := os.MkdirAll(filepath.Dir(settingsPath()), settingsDirPermissions); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(settingsPath(), data, 0o644)
+	if err := os.WriteFile(settingsPath(), data, settingsReadableOnlyByUserBecauseOfTokens); err != nil {
+		return err
+	}
+	return os.Chmod(settingsPath(), settingsReadableOnlyByUserBecauseOfTokens)
 }
 
 func installedModels(modelsDir string) []ModelInfo {

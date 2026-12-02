@@ -115,14 +115,17 @@ type liveRecording struct {
 	stoppedAt time.Time
 	publish   func(LiveEvent)
 
+	destination        transcriptDestination
 	typistIntoFrontApp *appendOnlyTypist
 	transcriptMu       sync.Mutex
 	transcript         string
+	transcriptLanguage string
+	transcriptModel    string
 }
 
-func (r *liveRecording) rememberTranscript(text string) {
+func (r *liveRecording) rememberTranscript(text, language, modelID string) {
 	r.transcriptMu.Lock()
-	r.transcript = text
+	r.transcript, r.transcriptLanguage, r.transcriptModel = text, language, modelID
 	r.transcriptMu.Unlock()
 }
 
@@ -130,6 +133,18 @@ func (r *liveRecording) finalTranscript() string {
 	r.transcriptMu.Lock()
 	defer r.transcriptMu.Unlock()
 	return r.transcript
+}
+
+func (r *liveRecording) webhookMessage() WebhookMessage {
+	r.transcriptMu.Lock()
+	defer r.transcriptMu.Unlock()
+	return WebhookMessage{
+		Text:         strings.TrimSpace(r.transcript),
+		Language:     r.transcriptLanguage,
+		Model:        r.transcriptModel,
+		AudioSeconds: float64(r.audio.Len()) / sampleRate,
+		RecordedAt:   r.startedAt.Format(time.RFC3339),
+	}
 }
 
 func (r *liveRecording) msSinceStopped() int64 {

@@ -12,5 +12,7 @@ void pttShowIndicator(int indicator);
 void pttBringAppToFront(void);
 void pttClearModelMenu(void);
 void pttAddModelMenuItem(const char *modelID, const char *title, const char *detail, int chosen);
+void pttClearWebhookHotkeyMenu(void);
+void pttAddWebhookHotkeyMenuItem(const char *hotkeyID, const char *title, int chosen);
 
 #endif

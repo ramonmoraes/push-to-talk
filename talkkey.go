@@ -9,6 +9,7 @@ type talkKeyEdge int
 const (
 	talkKeyWentDown talkKeyEdge = iota
 	talkKeyWentUp
+	talkKeyUsedInAShortcut
 )
 
 type talkKeyGestures struct {
@@ -24,6 +25,7 @@ const (
 	talkKeyUp talkKeyState = iota
 	talkKeyDownTapOrHoldUndecided
 	talkKeyHeldToTalk
+	talkKeyPartOfAShortcut
 )
 
 func turnTalkKeyEdgesIntoGestures(edges <-chan talkKeyEdge, tapOrHoldThreshold time.Duration, gestures talkKeyGestures) {
@@ -50,6 +52,12 @@ func turnTalkKeyEdgesIntoGestures(edges <-chan talkKeyEdge, tapOrHoldThreshold t
 			case edge == talkKeyWentUp && state == talkKeyHeldToTalk:
 				state = talkKeyUp
 				gestures.holdEnded()
+			case edge == talkKeyUsedInAShortcut && state == talkKeyDownTapOrHoldUndecided:
+				state = talkKeyPartOfAShortcut
+				heldPastThreshold = nil
+				gestures.tapped()
+			case edge == talkKeyWentUp && state == talkKeyPartOfAShortcut:
+				state = talkKeyUp
 			}
 		case <-heldPastThreshold:
 			heldPastThreshold = nil

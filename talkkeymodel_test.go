@@ -48,7 +48,7 @@ func TestOnlyModelsWithFilesOnDiskAreListed(t *testing.T) {
 
 func TestTheChosenModelSurvivesARestart(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	if err := saveSettings(savedSettings{TalkKeyModel: "whisper"}); err != nil {
+	if err := changeSettings(func(settings *savedSettings) { settings.TalkKeyModel = "whisper" }); err != nil {
 		t.Fatal(err)
 	}
 	if got := loadSettings().TalkKeyModel; got != "whisper" {

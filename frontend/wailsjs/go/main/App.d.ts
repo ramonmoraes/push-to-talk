@@ -8,8 +8,14 @@ export function ModelInfo():Promise<Array<main.ModelInfo>>;
 
 export function Models():Promise<Array<main.ModelEvent>>;
 
+export function SaveWebhookSettings(arg1:main.WebhookConfig):Promise<void>;
+
+export function SendTestToWebhook(arg1:main.WebhookConfig):Promise<main.WebhookResult>;
+
 export function StartRecording(arg1:main.RunOptions):Promise<main.StartResult>;
 
 export function StopRecording():Promise<main.StopResult>;
 
 export function UnloadModels():Promise<void>;
+
+export function WebhookSettings():Promise<main.WebhookSettingsView>;

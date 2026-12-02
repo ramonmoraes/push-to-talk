@@ -22,6 +22,8 @@ var (
 	menuBarShowLogsClicked   = func() {}
 	menuBarQuitClicked       = func() {}
 	menuBarModelChosen       = func(modelID string) {}
+	menuBarWebhookHotkey     = func(hotkeyID string) {}
+	menuBarConfigureWebhook  = func() {}
 )
 
 func installMenuBarIcon(onOpenWindow, onShowLogs, onQuit func()) {
@@ -64,3 +66,30 @@ func goMenuBarModelChosen(modelID *C.char) {
 	id := C.GoString(modelID)
 	go menuBarModelChosen(id)
 }
+
+func onWebhookMenuChoices(hotkeyChosen func(hotkeyID string), configureClicked func()) {
+	menuBarWebhookHotkey, menuBarConfigureWebhook = hotkeyChosen, configureClicked
+}
+
+func listWebhookHotkeysInMenuBar(choices []webhookHotkey, chosenID string) {
+	C.pttClearWebhookHotkeyMenu()
+	for _, choice := range choices {
+		id, title := C.CString(choice.ID), C.CString(choice.Title)
+		chosen := 0
+		if choice.ID == chosenID {
+			chosen = 1
+		}
+		C.pttAddWebhookHotkeyMenuItem(id, title, C.int(chosen))
+		C.free(unsafe.Pointer(id))
+		C.free(unsafe.Pointer(title))
+	}
+}
+
+//export goMenuBarWebhookHotkeyChosen
+func goMenuBarWebhookHotkeyChosen(hotkeyID *C.char) {
+	id := C.GoString(hotkeyID)
+	go menuBarWebhookHotkey(id)
+}
+
+//export goMenuBarConfigureWebhookClicked
+func goMenuBarConfigureWebhookClicked() { go menuBarConfigureWebhook() }

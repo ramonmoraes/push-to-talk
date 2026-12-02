@@ -8,5 +8,6 @@ void pttAskForInputMonitoringPermission(void);
 int pttStartTalkKeyTap(int keyCode);
 void pttStopTalkKeyTap(void);
 void pttToggleCapsLock(void);
+void pttListenForWebhookKey(int keyCode, unsigned long long deviceModifierMask);
 
 #endif

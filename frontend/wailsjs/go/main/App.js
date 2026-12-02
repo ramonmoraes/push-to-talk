@@ -14,6 +14,14 @@ export function Models() {
   return window['go']['main']['App']['Models']();
 }
 
+export function SaveWebhookSettings(arg1) {
+  return window['go']['main']['App']['SaveWebhookSettings'](arg1);
+}
+
+export function SendTestToWebhook(arg1) {
+  return window['go']['main']['App']['SendTestToWebhook'](arg1);
+}
+
 export function StartRecording(arg1) {
   return window['go']['main']['App']['StartRecording'](arg1);
 }
@@ -24,4 +32,8 @@ export function StopRecording() {
 
 export function UnloadModels() {
   return window['go']['main']['App']['UnloadModels']();
+}
+
+export function WebhookSettings() {
+  return window['go']['main']['App']['WebhookSettings']();
 }
