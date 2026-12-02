@@ -96,3 +96,29 @@ func TestShuttingDownWhileHeldStillEndsTheRecording(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
+
+func TestHoldingTheWebhookModifierForAShortcutNeverRecords(t *testing.T) {
+	got := runGestures(t, func(edges chan<- talkKeyEdge) {
+		edges <- talkKeyWentDown
+		edges <- talkKeyUsedInAShortcut
+		time.Sleep(3 * thresholdShortEnoughForTests)
+		edges <- talkKeyWentUp
+	})
+	want := []string{"pressed", "tapped"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestAShortcutAfterRecordingStartedDoesNotCutTheRecordingShort(t *testing.T) {
+	got := runGestures(t, func(edges chan<- talkKeyEdge) {
+		edges <- talkKeyWentDown
+		time.Sleep(3 * thresholdShortEnoughForTests)
+		edges <- talkKeyUsedInAShortcut
+		edges <- talkKeyWentUp
+	})
+	want := []string{"pressed", "holdStarted", "holdEnded"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}

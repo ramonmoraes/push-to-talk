@@ -26,6 +26,8 @@
       <button data-value="pt">Português</button>
     </div>
     <button id="unload" class="plain">Unload models</button>
+    <button id="open-webhook" class="plain">Webhook…</button>
+    <button id="open-outbox" class="plain">Outbox</button>
   </section>
 
   <section class="models" id="models"></section>
@@ -48,6 +50,75 @@
 
   <footer id="proc" class="proc">Process: –</footer>
 </main>
+
+<dialog id="webhook" class="webhook" aria-labelledby="webhook-title">
+  <form id="webhook-form" method="dialog">
+    <header class="webhook-head">
+      <h2 id="webhook-title">Send to webhook</h2>
+      <p id="webhook-hotkey" class="webhook-hint"></p>
+    </header>
+
+    <div class="webhook-row">
+      <label class="field method-field">
+        <span>Method</span>
+        <select id="webhook-method"></select>
+      </label>
+      <label class="field grow">
+        <span>URL</span>
+        <input id="webhook-url" type="text" inputmode="url" spellcheck="false" autocomplete="off" placeholder="https://example.com/hooks/dictation">
+      </label>
+    </div>
+
+    <label class="field">
+      <span>Headers <small>one per line, <code>Name: value</code></small></span>
+      <textarea id="webhook-headers" rows="2" spellcheck="false" placeholder="Authorization: Bearer …"></textarea>
+    </label>
+
+    <label class="field">
+      <span>Body</span>
+      <textarea id="webhook-body" rows="5" spellcheck="false"></textarea>
+    </label>
+
+    <label class="field timeout-field">
+      <span>Timeout <small>seconds</small></span>
+      <input id="webhook-timeout" type="number" min="1" max="300" step="1">
+    </label>
+
+    <p class="webhook-hint">
+      URL, header values and body are <a href="https://pkg.go.dev/text/template" target="_blank" rel="noreferrer">Go templates</a>.
+      Fields: <code>{{.ID}}</code> <code>{{.Text}}</code> <code>{{.Language}}</code> <code>{{.Model}}</code> <code>{{.AudioSeconds}}</code> <code>{{.RecordedAt}}</code>.
+      Use <code>{{json .Text}}</code> inside JSON and <code>{{urlquery .Text}}</code> inside a URL.
+    </p>
+
+    <p id="webhook-outcome" class="webhook-outcome" role="status" aria-live="polite"></p>
+
+    <footer class="webhook-actions">
+      <button id="webhook-test" type="button" class="plain">Send test</button>
+      <span class="grow"></span>
+      <button id="webhook-cancel" type="button" class="plain">Cancel</button>
+      <button id="webhook-save" type="submit" class="plain primary">Save</button>
+    </footer>
+  </form>
+</dialog>
+<dialog id="outbox" class="webhook outbox" aria-labelledby="outbox-title">
+  <div class="outbox-body">
+    <header class="webhook-head">
+      <h2 id="outbox-title">Outbox</h2>
+      <p id="outbox-summary" class="webhook-hint"></p>
+    </header>
+    <ol id="outbox-list" class="outbox-list"></ol>
+    <p id="outbox-empty" class="outbox-empty">Nothing waiting. Every dictation reached the webhook.</p>
+    <p id="outbox-outcome" class="webhook-outcome" role="status" aria-live="polite"></p>
+    <footer class="webhook-actions">
+      <button id="outbox-retry-all" type="button" class="plain">Retry all</button>
+      <button id="outbox-discard-all" type="button" class="plain">Discard all</button>
+      <button id="outbox-clear-sent" type="button" class="plain">Clear sent</button>
+      <span class="grow"></span>
+      <button id="outbox-close" type="button" class="plain primary">Close</button>
+    </footer>
+  </div>
+</dialog>
+
 <script src="./src/main.ts" type="module"></script>
 </body>
 </html>

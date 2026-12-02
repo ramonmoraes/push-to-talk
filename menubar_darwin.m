@@ -6,6 +6,9 @@ extern void goMenuBarOpenWindowClicked(void);
 extern void goMenuBarShowLogsClicked(void);
 extern void goMenuBarQuitClicked(void);
 extern void goMenuBarModelChosen(char *modelID);
+extern void goMenuBarWebhookHotkeyChosen(char *hotkeyID);
+extern void goMenuBarConfigureWebhookClicked(void);
+extern void goMenuBarOpenOutboxClicked(void);
 
 static const CGFloat pttMicrophonePointSize = 15;
 static const CGFloat pttMicrophonePointSizeInsideBorder = 12;
@@ -17,12 +20,17 @@ static const CGFloat pttProgressTrackOpacity = 0.25;
 static const CGFloat pttProgressRunnerShareOfBorder = 0.3;
 static const CFTimeInterval pttProgressSecondsPerLap = 1.1;
 static const CFTimeInterval pttRainbowSecondsPerTurn = 2;
+static const CGFloat pttOutboxDotDiameter = 6;
+static const CGFloat pttOutboxDotInset = 2;
 
 @interface PTTMenuTarget : NSObject
 - (void)openWindow:(id)sender;
 - (void)showLogs:(id)sender;
 - (void)quit:(id)sender;
 - (void)chooseModel:(NSMenuItem *)sender;
+- (void)chooseWebhookHotkey:(NSMenuItem *)sender;
+- (void)configureWebhook:(id)sender;
+- (void)openOutbox:(id)sender;
 @end
 
 @implementation PTTMenuTarget
@@ -38,6 +46,15 @@ static const CFTimeInterval pttRainbowSecondsPerTurn = 2;
 - (void)chooseModel:(NSMenuItem *)sender {
     goMenuBarModelChosen((char *)[sender.representedObject UTF8String]);
 }
+- (void)chooseWebhookHotkey:(NSMenuItem *)sender {
+    goMenuBarWebhookHotkeyChosen((char *)[sender.representedObject UTF8String]);
+}
+- (void)configureWebhook:(id)sender {
+    goMenuBarConfigureWebhookClicked();
+}
+- (void)openOutbox:(id)sender {
+    goMenuBarOpenOutboxClicked();
+}
 @end
 
 static NSStatusItem *pttStatusItem;
@@ -47,6 +64,9 @@ static NSImage *pttSmallMicrophoneInsideBorder;
 static NSView *pttBorder;
 static NSImageView *pttIcon;
 static NSMenu *pttModelMenu;
+static NSMenu *pttWebhookHotkeyMenu;
+static NSMenuItem *pttOutboxItem;
+static NSView *pttOutboxDot;
 
 static NSImage *pttTemplateMicrophoneOfSize(CGFloat pointSize) {
     NSImage *symbol = [NSImage imageWithSystemSymbolName:@"mic.fill" accessibilityDescription:@"Push to Talk"];
@@ -58,6 +78,25 @@ static NSImage *pttTemplateMicrophoneOfSize(CGFloat pointSize) {
 static void pttBuildMicrophoneImages(void) {
     pttTemplateMicrophone = pttTemplateMicrophoneOfSize(pttMicrophonePointSize);
     pttSmallMicrophoneInsideBorder = pttTemplateMicrophoneOfSize(pttMicrophonePointSizeInsideBorder);
+}
+
+static NSMenuItem *pttBuildWebhookMenuItem(void) {
+    NSMenuItem *webhook = [[NSMenuItem alloc] initWithTitle:@"Send to Webhook" action:nil keyEquivalent:@""];
+    NSMenu *webhookMenu = [[NSMenu alloc] initWithTitle:@"Send to Webhook"];
+    NSMenuItem *hotkey = [[NSMenuItem alloc] initWithTitle:@"Hold to Send" action:nil keyEquivalent:@""];
+    hotkey.toolTip = @"Hold this key to talk; the transcript is sent to the webhook instead of typed";
+    pttWebhookHotkeyMenu = [[NSMenu alloc] initWithTitle:@"Hold to Send"];
+    hotkey.submenu = pttWebhookHotkeyMenu;
+    [webhookMenu addItem:hotkey];
+    NSMenuItem *configure = [[NSMenuItem alloc] initWithTitle:@"Configure Endpoint…" action:@selector(configureWebhook:) keyEquivalent:@""];
+    configure.target = pttMenuTarget;
+    [webhookMenu addItem:configure];
+    pttOutboxItem = [[NSMenuItem alloc] initWithTitle:@"Outbox…" action:@selector(openOutbox:) keyEquivalent:@""];
+    pttOutboxItem.target = pttMenuTarget;
+    pttOutboxItem.toolTip = @"Dictations the webhook has not accepted yet, and the ones it has";
+    [webhookMenu addItem:pttOutboxItem];
+    webhook.submenu = webhookMenu;
+    return webhook;
 }
 
 static NSMenu *pttBuildMenu(void) {
@@ -73,6 +112,7 @@ static NSMenu *pttBuildMenu(void) {
     pttModelMenu = [[NSMenu alloc] initWithTitle:@"Model"];
     model.submenu = pttModelMenu;
     [menu addItem:model];
+    [menu addItem:pttBuildWebhookMenuItem()];
     [menu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"Quit Push to Talk" action:@selector(quit:) keyEquivalent:@"q"];
     quit.target = pttMenuTarget;
@@ -86,6 +126,21 @@ static void pttInstallIconInside(NSStatusBarButton *button) {
     pttIcon.imageScaling = NSImageScaleNone;
     pttIcon.imageAlignment = NSImageAlignCenter;
     [button addSubview:pttIcon];
+}
+
+static void pttInstallOutboxDotInside(NSStatusBarButton *button) {
+    NSRect bounds = button.bounds;
+    NSRect topRight = NSMakeRect(NSMaxX(bounds) - pttOutboxDotDiameter - pttOutboxDotInset, NSMaxY(bounds) - pttOutboxDotDiameter - pttOutboxDotInset, pttOutboxDotDiameter, pttOutboxDotDiameter);
+    if (button.isFlipped) {
+        topRight.origin.y = pttOutboxDotInset;
+    }
+    pttOutboxDot = [[NSView alloc] initWithFrame:topRight];
+    pttOutboxDot.autoresizingMask = NSViewMinXMargin | (button.isFlipped ? NSViewMaxYMargin : NSViewMinYMargin);
+    pttOutboxDot.wantsLayer = YES;
+    pttOutboxDot.layer.backgroundColor = [NSColor systemOrangeColor].CGColor;
+    pttOutboxDot.layer.cornerRadius = pttOutboxDotDiameter / 2;
+    pttOutboxDot.hidden = YES;
+    [button addSubview:pttOutboxDot];
 }
 
 static void pttInstallBorderInside(NSStatusBarButton *button) {
@@ -223,6 +278,7 @@ void pttInstallMenuBarIcon(void) {
         pttStatusItem.menu = pttBuildMenu();
         pttInstallIconInside(pttStatusItem.button);
         pttInstallBorderInside(pttStatusItem.button);
+        pttInstallOutboxDotInside(pttStatusItem.button);
         pttApplyIndicatorOnMainThread(PTTIndicatorIdle);
     });
 }
@@ -258,5 +314,30 @@ void pttAddModelMenuItem(const char *modelID, const char *title, const char *det
         item.toolTip = explanation;
         item.state = chosen ? NSControlStateValueOn : NSControlStateValueOff;
         [pttModelMenu addItem:item];
+    });
+}
+
+void pttClearWebhookHotkeyMenu(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [pttWebhookHotkeyMenu removeAllItems];
+    });
+}
+
+void pttAddWebhookHotkeyMenuItem(const char *hotkeyID, const char *title, int chosen) {
+    NSString *identifier = [NSString stringWithUTF8String:hotkeyID];
+    NSString *name = [NSString stringWithUTF8String:title];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSMenuItem *item = [[[NSMenuItem alloc] initWithTitle:name action:@selector(chooseWebhookHotkey:) keyEquivalent:@""] autorelease];
+        item.target = pttMenuTarget;
+        item.representedObject = identifier;
+        item.state = chosen ? NSControlStateValueOn : NSControlStateValueOff;
+        [pttWebhookHotkeyMenu addItem:item];
+    });
+}
+
+void pttShowOutboxWaiting(int waiting) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        pttOutboxItem.title = waiting > 0 ? [NSString stringWithFormat:@"Outbox (%d waiting)…", waiting] : @"Outbox…";
+        pttOutboxDot.hidden = waiting == 0;
     });
 }

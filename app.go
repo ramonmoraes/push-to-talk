@@ -27,6 +27,24 @@ const (
 	eventMicLevel     = "level"
 	eventProcessStats = "stats"
 	eventRunFinished  = "run:done"
+	eventOpenWebhook  = "webhook:configure"
+	eventOpenOutbox   = "outbox:open"
+)
+
+var errOutboxUnavailable = errors.New("the outbox database could not be opened; see the log")
+
+type transcriptDestination int
+
+const (
+	transcriptStaysInWindow transcriptDestination = iota
+	transcriptTypedIntoFrontApp
+	transcriptSentToWebhook
+)
+
+const (
+	webhookTestText       = "This is a test from Push to Talk."
+	webhookTestDeliveryID = "test"
+	eventOutboxChanged    = "outbox"
 )
 
 var errNoMicrophone = errors.New("microphone is not available")
@@ -104,15 +122,26 @@ type App struct {
 	lastRunNumber       atomic.Int64
 
 	microphoneWarmedForTalkKey bool
-	talkKeyRun                 int64
+	heldKeyRuns                map[transcriptDestination]int64
 	talkKey                    *capsLockTalkKey
 	modelsInstalledOnDisk      []ModelInfo
 	talkKeyModelID             string
+	webhook                    WebhookConfig
+	webhookHotkeyID            string
+	runShowingTheOverlay       int64
+	outbox                     *outbox
+	outboxWorker               *outboxWorker
+}
+
+type WebhookSettingsView struct {
+	Config      WebhookConfig `json:"config"`
+	HotkeyTitle string        `json:"hotkey"`
+	Methods     []string      `json:"methods"`
 }
 
 var selfTestHook func(*App)
 
-func NewApp() *App { return &App{} }
+func NewApp() *App { return &App{heldKeyRuns: map[transcriptDestination]int64{}} }
 
 func locateModelsDir() string {
 	if dir := os.Getenv(envModelsDir); dir != "" {
@@ -189,17 +218,19 @@ func (a *App) startup(ctx context.Context) {
 	runtime.LogInfof(ctx, "models load on first recording and unload after %s idle", a.idleTimeBeforeUnload)
 
 	installMenuBarIcon(a.openWindow, a.showLogs, a.quit)
+	settings := loadSettings()
 	a.modelsInstalledOnDisk = installedModels(modelsDir)
-	a.talkKeyModelID = chooseTalkKeyModel(loadSettings().TalkKeyModel, a.modelsInstalledOnDisk)
+	a.talkKeyModelID = chooseTalkKeyModel(settings.TalkKeyModel, a.modelsInstalledOnDisk)
 	listModelsInMenuBar(a.modelsInstalledOnDisk, a.talkKeyModelID)
 	onModelChosenFromMenuBar(a.useModelForTalkKey)
 	runtime.LogInfof(ctx, "Caps Lock dictation uses %s", a.talkKeyModelID)
 	go turnTalkKeyEdgesIntoGestures(talkKeyEdges, holdLongerThanThisToTalk, talkKeyGestures{
 		pressed:     a.warmMicrophoneInCaseThisBecomesAHold,
 		tapped:      a.discardWarmMicrophoneAndToggleCapsLock,
-		holdStarted: a.startTalkKeyRecording,
-		holdEnded:   a.stopTalkKeyRecording,
+		holdStarted: func() { a.startHeldKeyRecording(transcriptTypedIntoFrontApp) },
+		holdEnded:   func() { a.stopHeldKeyRecording(transcriptTypedIntoFrontApp) },
 	})
+	a.setUpWebhookKey(settings)
 	a.talkKey = startCapsLockTalkKey(func(format string, args ...any) { runtime.LogInfof(ctx, format, args...) })
 
 	go a.publishProcessStatsEverySecond()
@@ -231,6 +262,7 @@ func (a *App) shutdown(_ context.Context) {
 	if a.talkKey != nil {
 		a.talkKey.Release()
 	}
+	a.closeOutbox()
 	if a.recorder != nil {
 		a.recorder.Close()
 	}
@@ -283,10 +315,10 @@ func normalizedLanguage(choice string) string {
 }
 
 func (a *App) StartRecording(options RunOptions) (StartResult, error) {
-	return a.startRecording(options, false)
+	return a.startRecording(options, transcriptStaysInWindow)
 }
 
-func (a *App) startRecording(options RunOptions, typeLiveIntoFrontApp bool) (StartResult, error) {
+func (a *App) startRecording(options RunOptions, destination transcriptDestination) (StartResult, error) {
 	if a.recorder == nil {
 		return StartResult{}, errNoMicrophone
 	}
@@ -309,28 +341,37 @@ func (a *App) startRecording(options RunOptions, typeLiveIntoFrontApp bool) (Sta
 		return StartResult{}, err
 	}
 	recording := &liveRecording{
-		number:    a.lastRunNumber.Add(1),
-		language:  normalizedLanguage(options.Language),
-		audio:     &recordingAudio{},
-		startedAt: time.Now(),
-		stopped:   make(chan struct{}),
+		number:      a.lastRunNumber.Add(1),
+		language:    normalizedLanguage(options.Language),
+		audio:       &recordingAudio{},
+		startedAt:   time.Now(),
+		stopped:     make(chan struct{}),
+		destination: destination,
 	}
-	if typeLiveIntoFrontApp {
+	showsLiveTextInOverlay := destination != transcriptStaysInWindow
+	if destination == transcriptTypedIntoFrontApp {
 		recording.typistIntoFrontApp = startAppendOnlyTypist(keystrokesIntoFrontApp{})
+	}
+	if showsLiveTextInOverlay {
+		a.runShowingTheOverlay = recording.number
 		showOverlay("", "")
 	}
 	recording.publish = func(event LiveEvent) {
 		typist := recording.typistIntoFrontApp
 		switch {
 		case event.State == LiveFinal:
-			recording.rememberTranscript(event.CommittedText)
-			if typist != nil {
+			recording.rememberTranscript(event.CommittedText, event.PickedLanguage, event.ID)
+			if showsLiveTextInOverlay {
 				showOverlay(lastPartThatFitsTheOverlay(event.CommittedText, ""))
+			}
+			if typist != nil {
 				typist.FinishWith(event.CommittedText)
 			}
-		case event.State == LiveListening && typist != nil:
+		case event.State == LiveListening && showsLiveTextInOverlay:
 			showOverlay(lastPartThatFitsTheOverlay(event.CommittedText, event.ProvisionalText))
-			typist.TypeFinishedPhrases(event.CommittedText)
+			if typist != nil {
+				typist.TypeFinishedPhrases(event.CommittedText)
+			}
 		}
 		a.publishLiveEvent(event)
 	}
@@ -374,6 +415,7 @@ func (a *App) loadInPriorityOrderAndStream(recording *liveRecording, ids []strin
 	}
 	workers.Wait()
 	a.finishTypingIfLive(recording)
+	a.sendToWebhookIfAsked(recording)
 	showIndicator(IndicatorIdle)
 	runtime.EventsEmit(a.ctx, eventRunFinished, recording.number)
 }
@@ -486,36 +528,43 @@ func (a *App) useModelForTalkKey(modelID string) {
 	a.talkKeyModelID = modelID
 	a.mu.Unlock()
 	listModelsInMenuBar(a.modelsInstalledOnDisk, modelID)
-	if err := saveSettings(savedSettings{TalkKeyModel: modelID}); err != nil {
+	if err := changeSettings(func(settings *savedSettings) { settings.TalkKeyModel = modelID }); err != nil {
 		runtime.LogErrorf(a.ctx, "could not save the model choice: %v", err)
 	}
 	runtime.LogInfof(a.ctx, "Caps Lock dictation now uses %s, from the next hold", modelID)
 }
 
-func (a *App) startTalkKeyRecording() {
-	runtime.LogInfo(a.ctx, "talk key: held, recording")
-	started, err := a.startRecording(RunOptions{ModelIDs: []string{a.currentTalkKeyModel()}, Language: LangAutoEnglishOrPortuguese}, true)
+func heldKeyName(destination transcriptDestination) string {
+	if destination == transcriptSentToWebhook {
+		return "webhook key"
+	}
+	return "talk key"
+}
+
+func (a *App) startHeldKeyRecording(destination transcriptDestination) {
+	runtime.LogInfof(a.ctx, "%s: held, recording", heldKeyName(destination))
+	started, err := a.startRecording(RunOptions{ModelIDs: []string{a.currentTalkKeyModel()}, Language: LangAutoEnglishOrPortuguese}, destination)
 	if err != nil {
-		runtime.LogInfof(a.ctx, "talk key: not recording: %v", err)
+		runtime.LogInfof(a.ctx, "%s: not recording: %v", heldKeyName(destination), err)
 		a.discardWarmMicrophone()
 		return
 	}
 	a.mu.Lock()
-	a.talkKeyRun = started.Run
+	a.heldKeyRuns[destination] = started.Run
 	a.mu.Unlock()
 }
 
-func (a *App) stopTalkKeyRecording() {
+func (a *App) stopHeldKeyRecording(destination transcriptDestination) {
 	a.mu.Lock()
-	run := a.talkKeyRun
-	a.talkKeyRun = 0
+	run := a.heldKeyRuns[destination]
+	delete(a.heldKeyRuns, destination)
 	stillOurRecording := run != 0 && a.recordingInProgress != nil && a.recordingInProgress.number == run
 	a.mu.Unlock()
 	if !stillOurRecording {
 		return
 	}
 	stopped := a.StopRecording()
-	runtime.LogInfof(a.ctx, "talk key: released after %.1fs of audio, transcribing", stopped.AudioSeconds)
+	runtime.LogInfof(a.ctx, "%s: released after %.1fs of audio, transcribing", heldKeyName(destination), stopped.AudioSeconds)
 }
 
 func (a *App) finishTypingIfLive(recording *liveRecording) {

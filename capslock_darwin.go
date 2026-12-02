@@ -22,19 +22,37 @@ const (
 	talkKeyEdgeBuffer                        = 64
 )
 
-var talkKeyEdges = make(chan talkKeyEdge, talkKeyEdgeBuffer)
+var (
+	talkKeyEdges    = make(chan talkKeyEdge, talkKeyEdgeBuffer)
+	webhookKeyEdges = make(chan talkKeyEdge, webhookKeyEdgeBuffer)
+)
 
 //export goTalkKeyWentDown
-func goTalkKeyWentDown() { sendTalkKeyEdgeWithoutBlockingTheEventTap(talkKeyWentDown) }
+func goTalkKeyWentDown() { sendKeyEdgeWithoutBlockingTheEventTap(talkKeyEdges, talkKeyWentDown) }
 
 //export goTalkKeyWentUp
-func goTalkKeyWentUp() { sendTalkKeyEdgeWithoutBlockingTheEventTap(talkKeyWentUp) }
+func goTalkKeyWentUp() { sendKeyEdgeWithoutBlockingTheEventTap(talkKeyEdges, talkKeyWentUp) }
 
-func sendTalkKeyEdgeWithoutBlockingTheEventTap(edge talkKeyEdge) {
+//export goWebhookKeyWentDown
+func goWebhookKeyWentDown() { sendKeyEdgeWithoutBlockingTheEventTap(webhookKeyEdges, talkKeyWentDown) }
+
+//export goWebhookKeyWentUp
+func goWebhookKeyWentUp() { sendKeyEdgeWithoutBlockingTheEventTap(webhookKeyEdges, talkKeyWentUp) }
+
+//export goWebhookKeyUsedInAShortcut
+func goWebhookKeyUsedInAShortcut() {
+	sendKeyEdgeWithoutBlockingTheEventTap(webhookKeyEdges, talkKeyUsedInAShortcut)
+}
+
+func sendKeyEdgeWithoutBlockingTheEventTap(edges chan<- talkKeyEdge, edge talkKeyEdge) {
 	select {
-	case talkKeyEdges <- edge:
+	case edges <- edge:
 	default:
 	}
+}
+
+func listenForWebhookKey(hotkey webhookHotkey) {
+	C.pttListenForWebhookKey(C.int(hotkey.KeyCode), C.ulonglong(hotkey.DeviceModifierMask))
 }
 
 func capsLockSendsF18Mapping() string {

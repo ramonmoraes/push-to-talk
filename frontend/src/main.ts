@@ -1,4 +1,6 @@
 import './style.css';
+import './webhook';
+import './outbox';
 import {
   IdleTimeoutSeconds, ModelInfo, Models, StartRecording, StopRecording, UnloadModels,
 } from '../wailsjs/go/main/App';
@@ -326,7 +328,11 @@ EventsOn('run:done', (run: number) => {
 });
 
 mic.addEventListener('click', toggle);
+const typingIntoAField = (target: EventTarget | null) =>
+  target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
+const aDialogIsOpen = () => document.querySelector('dialog[open]') !== null;
 window.addEventListener('keydown', (e) => {
+  if (typingIntoAField(e.target) || aDialogIsOpen()) return;
   if (e.code === 'Space' && !e.repeat && !(e.target instanceof HTMLButtonElement && e.target !== mic)) {
     e.preventDefault();
     toggle();

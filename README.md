@@ -14,6 +14,26 @@ Push to Talk is a macOS menu bar app for dictation in **English and Brazilian Po
 
 The model loads when you first hold the key and unloads after 30 minutes without use, so it only takes memory while you dictate.
 
+## Send to a webhook
+
+A second hotkey sends what you say to an HTTP endpoint instead of typing it.
+
+1. In the menu bar, pick a key under **Send to Webhook › Hold to Send**: Right Option, Right Command, Right Control, Right Shift, or F13 to F20 (F18 is taken by Caps Lock).
+2. Choose **Send to Webhook › Configure Endpoint…** and set the method, URL, headers, body and timeout. **Send test** posts a sample sentence with the form as it is, before you save.
+3. Hold the key and speak. The overlay shows the text live. When you let go, the transcript is sent once and the overlay says **Sent ✓** or why it was not sent.
+
+![Configure Endpoint form with a successful test](docs/screenshots/window-webhook.png)
+
+![Overlay showing Sending, Sent and Not sent after release](docs/screenshots/webhook-overlay.png)
+
+The URL, header values and body are [Go templates](https://pkg.go.dev/text/template) with `{{.ID}}`, `{{.Text}}`, `{{.Language}}`, `{{.Model}}`, `{{.AudioSeconds}}` and `{{.RecordedAt}}`. Use `{{json .Text}}` inside JSON and `{{urlquery .Text}}` inside a URL. The default body is `{"text": {{json .Text}}}` with `Content-Type: application/json`.
+
+**Nothing you say is lost when the endpoint is down.** Every dictation is written to a SQLite database before it is sent (`~/Library/Application Support/Push to Talk/push-to-talk.sqlite`). If the server is unreachable, times out, or answers 5xx or 429, the dictation is retried in the background after 30 s, 1 min, 2 min, 5 min, then every 30 min. Any other 4xx is held until you change the webhook settings or retry it. **Send to Webhook › Outbox…** lists what is waiting, with Retry, Copy and Discard, and lets you clear the history of what was sent. An orange dot on the menu bar icon means something is waiting. `{{.ID}}` stays the same across retries, so the server can ignore a duplicate.
+
+![Outbox with two dictations retrying and one held](docs/screenshots/window-outbox.png)
+
+A modifier key still works in shortcuts: pressing another key while it is down cancels the recording. Settings, headers included, are kept in `~/Library/Application Support/Push to Talk/settings.json`, readable only by you.
+
 ## Models
 
 Pick the Caps Lock model from the menu bar icon (**Model ▸**).
@@ -91,4 +111,5 @@ Push a tag like `v1.2.3`, or run the **Release** workflow with a version. It bui
 
 - [Menu bar app and recording indicator](docs/menu-bar.md)
 - [Floating overlay with live voice feedback](docs/overlay.md)
+- [Webhook hotkey](docs/webhook.md)
 - [Wispr Flow compared with Push to Talk](docs/wispr-flow-comparison.md)

@@ -6,12 +6,46 @@
 
 extern void goTalkKeyWentDown(void);
 extern void goTalkKeyWentUp(void);
+extern void goWebhookKeyWentDown(void);
+extern void goWebhookKeyWentUp(void);
+extern void goWebhookKeyUsedInAShortcut(void);
+
+static const int64_t pttNoWebhookKey = -1;
 
 static CFMachPortRef pttTalkKeyTap;
 static CFRunLoopSourceRef pttTalkKeyTapSource;
 static int64_t pttTalkKeyCode;
+static int64_t pttWebhookKeyCode = pttNoWebhookKey;
+static uint64_t pttWebhookKeyDeviceModifierMask;
+static BOOL pttWebhookModifierIsDown;
 
-static CGEventRef pttOnTalkKeyEventSwallowOnlyTheTalkKey(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *unused) {
+static BOOL pttWebhookKeyIsAModifier(void) {
+    return pttWebhookKeyDeviceModifierMask != 0;
+}
+
+static void pttFollowWebhookModifier(CGEventRef event) {
+    BOOL down = (CGEventGetFlags(event) & pttWebhookKeyDeviceModifierMask) != 0;
+    if (down == pttWebhookModifierIsDown) {
+        return;
+    }
+    pttWebhookModifierIsDown = down;
+    if (down) {
+        goWebhookKeyWentDown();
+    } else {
+        goWebhookKeyWentUp();
+    }
+}
+
+static CGEventRef pttOnFunctionKeyEventSwallowIt(CGEventType type, CGEventRef event, void (*wentDown)(void), void (*wentUp)(void)) {
+    if (type == kCGEventKeyUp) {
+        wentUp();
+    } else if (CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) == 0) {
+        wentDown();
+    }
+    return NULL;
+}
+
+static CGEventRef pttOnKeyEventSwallowOnlyOurFunctionKeys(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *unused) {
     BOOL macOSDisabledTheTap = type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput;
     if (macOSDisabledTheTap) {
         if (pttTalkKeyTap != NULL) {
@@ -19,18 +53,26 @@ static CGEventRef pttOnTalkKeyEventSwallowOnlyTheTalkKey(CGEventTapProxy proxy, 
         }
         return event;
     }
+    int64_t keyCode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+    if (type == kCGEventFlagsChanged) {
+        if (pttWebhookKeyIsAModifier() && keyCode == pttWebhookKeyCode) {
+            pttFollowWebhookModifier(event);
+        }
+        return event;
+    }
     if (type != kCGEventKeyDown && type != kCGEventKeyUp) {
         return event;
     }
-    if (CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode) != pttTalkKeyCode) {
-        return event;
+    if (keyCode == pttTalkKeyCode) {
+        return pttOnFunctionKeyEventSwallowIt(type, event, goTalkKeyWentDown, goTalkKeyWentUp);
     }
-    if (type == kCGEventKeyUp) {
-        goTalkKeyWentUp();
-    } else if (CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) == 0) {
-        goTalkKeyWentDown();
+    if (!pttWebhookKeyIsAModifier() && keyCode == pttWebhookKeyCode) {
+        return pttOnFunctionKeyEventSwallowIt(type, event, goWebhookKeyWentDown, goWebhookKeyWentUp);
     }
-    return NULL;
+    if (pttWebhookModifierIsDown && type == kCGEventKeyDown) {
+        goWebhookKeyUsedInAShortcut();
+    }
+    return event;
 }
 
 static void pttRunOnMainThreadAndWait(dispatch_block_t block) {
@@ -66,8 +108,8 @@ int pttStartTalkKeyTap(int keyCode) {
             return;
         }
         pttTalkKeyCode = keyCode;
-        CGEventMask keyDownAndUp = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp);
-        pttTalkKeyTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, keyDownAndUp, pttOnTalkKeyEventSwallowOnlyTheTalkKey, NULL);
+        CGEventMask keysAndModifiers = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) | CGEventMaskBit(kCGEventFlagsChanged);
+        pttTalkKeyTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, keysAndModifiers, pttOnKeyEventSwallowOnlyOurFunctionKeys, NULL);
         if (pttTalkKeyTap == NULL) {
             return;
         }
@@ -91,6 +133,14 @@ void pttStopTalkKeyTap(void) {
         CFRelease(pttTalkKeyTap);
         pttTalkKeyTapSource = NULL;
         pttTalkKeyTap = NULL;
+    });
+}
+
+void pttListenForWebhookKey(int keyCode, unsigned long long deviceModifierMask) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        pttWebhookKeyCode = keyCode;
+        pttWebhookKeyDeviceModifierMask = deviceModifierMask;
+        pttWebhookModifierIsDown = NO;
     });
 }
 
