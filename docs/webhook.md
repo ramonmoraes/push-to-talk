@@ -2,6 +2,10 @@
 
 Holding the webhook key records exactly like holding Caps Lock: same model (the one picked in the Model menu), same live overlay, same buffered first word. The only difference is where the transcript goes. Nothing is typed. When the last words are transcribed, one HTTP request carries the whole transcript.
 
+![Configure Endpoint form with a successful test](screenshots/window-webhook.png)
+
+![Overlay showing Sending, Sent and Not sent after release](screenshots/webhook-overlay.png)
+
 ## The key
 
 - **Choices**: Off, the right-hand modifiers (Option, Command, Control, Shift) and F13 to F20 except F18. F18 is left out because Caps Lock is remapped to it. The left-hand modifiers are left out because they are in every shortcut.

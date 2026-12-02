@@ -135,7 +135,7 @@ tfoot td { border-top: 1px solid var(--border); border-bottom: 0; font-weight: 6
   background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
 }
 .webhook::backdrop { background: rgb(0 0 0 / .45); }
-.webhook form { display: flex; flex-direction: column; gap: 14px; padding: 20px; }
+.webhook form { display: flex; flex-direction: column; gap: 12px; padding: 18px 20px; }
 .webhook-head h2 { font-size: 15px; margin: 0; }
 .webhook-hint { color: var(--muted); font-size: 12px; margin: 2px 0 0; -webkit-user-select: text; user-select: text; }
 .webhook-hint a { color: inherit; }

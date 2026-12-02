@@ -22,6 +22,10 @@ A second hotkey sends what you say to an HTTP endpoint instead of typing it.
 2. Choose **Send to Webhook › Configure Endpoint…** and set the method, URL, headers, body and timeout. **Send test** posts a sample sentence with the form as it is, before you save.
 3. Hold the key and speak. The overlay shows the text live. When you let go, the transcript is sent once and the overlay says **Sent ✓** or why it was not sent.
 
+![Configure Endpoint form with a successful test](docs/screenshots/window-webhook.png)
+
+![Overlay showing Sending, Sent and Not sent after release](docs/screenshots/webhook-overlay.png)
+
 The URL, header values and body are [Go templates](https://pkg.go.dev/text/template) with `{{.Text}}`, `{{.Language}}`, `{{.Model}}`, `{{.AudioSeconds}}` and `{{.RecordedAt}}`. Use `{{json .Text}}` inside JSON and `{{urlquery .Text}}` inside a URL. The default body is `{"text": {{json .Text}}}` with `Content-Type: application/json`.
 
 A modifier key still works in shortcuts: pressing another key while it is down cancels the recording. Settings, headers included, are kept in `~/Library/Application Support/Push to Talk/settings.json`, readable only by you.
